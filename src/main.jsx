@@ -22,7 +22,7 @@ const mobile=()=>/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigat
 const cleanPhone=n=>(n||'').replace(/[^\d+]/g,'');
 const localDate=d=>d?new Date(new Date(d).getTime()-new Date(d).getTimezoneOffset()*60000).toISOString().slice(0,16):'';
 const checked=({data,error})=>{if(error)throw Error(error.message);return data;};
-async function api(path,options={}){const {data}=await supabase.auth.getSession();const r=await fetch('/api/'+path,{...options,headers:{'Content-Type':'application/json',Authorization:`Bearer ${data.session?.access_token||''}`,...options.headers}});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
+async function api(path,options={}){const {data}=await supabase.auth.getSession();const r=await fetch('/api/'+path,{...options,headers:{'Content-Type':'application/json',Authorization:`Bearer ${data.session?.access_token||''}`,...options.headers}});if(!r.headers.get('content-type')?.includes('application/json'))throw Error(`API unavailable (${r.status}). Check the server deployment and /api/health.`);const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
 function Brand(){return <div className="brand"><span className="brandmark"><Sheet size={22}/></span><div>sheetflow<span className="branddot">.</span><small>SALES WORKSPACE</small></div></div>}
 function Badge({stage}){return <span className="stage" style={{'--stage':statusColor(stage)}}><i/>{statusName(stage)}</span>}
 function Avatar({name}){return <span className="avatar" style={{'--h':(name||'').split('').reduce((a,c)=>a+c.charCodeAt(0),0)%360}}>{initials(name)}</span>}

@@ -18,5 +18,8 @@
       "source": "/meet/(.*)",
       "destination": "/api"
     }
+  ],
+  "regions": [
+    "bom1"
   ]
 }

@@ -69,6 +69,8 @@ npm start
 
 Then open http://localhost:8787. The first sign-in still depends on your internet connection and the distance to your Supabase region.
 
+On Vercel the API runs in Mumbai (`regions` in `vercel.json`). If your team or Supabase project is elsewhere, change it to the closest Vercel region.
+
 ## Limits to know
 
 - Actual Meet attendance, recordings and transcripts are not read from Google. Your team marks each meeting completed or no-show.

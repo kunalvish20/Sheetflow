@@ -1,5 +1,6 @@
 import React,{createContext,useCallback,useContext,useEffect,useRef,useState} from 'react';
 import {X,Inbox,AlertCircle,ChevronDown,Check} from 'lucide-react';
+import {useAnchor} from './anchor.js';
 
 export const Ctx=createContext(null);
 export const useApp=()=>useContext(Ctx);
@@ -67,16 +68,16 @@ export const Tabs=({value,onChange,items,label})=><div className="x-tabs" role="
 
 function useEscape(close){const ref=useRef(close);ref.current=close;useEffect(()=>{const f=e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();ref.current();}};addEventListener('keydown',f);return()=>removeEventListener('keydown',f);},[]);}
 export function Modal({title,text,close,children,footer,wide,onSubmit}){
- const box=useRef();useEscape(close);
- useEffect(()=>{const before=document.activeElement;(box.current.querySelector('[autofocus],input:not([type=hidden]),select,textarea')||box.current).focus();return()=>before?.focus?.();},[]);
+ const box=useRef(),dirty=useRef(false),[asking,setAsking]=useState(false),leave=()=>onSubmit&&dirty.current?setAsking(true):close();useEscape(()=>asking?setAsking(false):leave());
+ useEffect(()=>{const before=document.activeElement;(box.current.querySelector('[autofocus],input:not([type=hidden]):not(.x-datecheck):not([type=checkbox]):not([type=radio]):not([type=color]),select,textarea')||box.current).focus();return()=>before?.focus?.();},[]);
  const trap=e=>{if(e.key!=='Tab')return;const f=[...box.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')];if(!f.length)return;if(e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f.at(-1).focus();}else if(!e.shiftKey&&document.activeElement===f.at(-1)){e.preventDefault();f[0].focus();}};
  const T=onSubmit?'form':'div';
- return <div className="x-overlay" onMouseDown={e=>e.target===e.currentTarget&&close()}><T ref={box} tabIndex={-1} className={'x-modal'+(wide?' wide':'')} role="dialog" aria-modal="true" aria-label={title} onKeyDown={trap} onSubmit={onSubmit?e=>{e.preventDefault();onSubmit();}:undefined}><header><div><h2>{title}</h2>{text&&<p>{text}</p>}</div><button type="button" className="x-icon" aria-label="Close" onClick={close}><X size={18}/></button></header><div className="x-modal-body">{children}</div>{footer&&<footer>{footer}</footer>}</T></div>;
+ return <div className="x-overlay" onMouseDown={e=>e.target===e.currentTarget&&leave()}><T ref={box} onInput={()=>{dirty.current=true;}} tabIndex={-1} className={'x-modal'+(wide?' wide':'')} role="dialog" aria-modal="true" aria-label={title} onKeyDown={trap} onSubmit={onSubmit?e=>{e.preventDefault();onSubmit();}:undefined}><header><div><h2>{title}</h2>{text&&<p>{text}</p>}</div><button type="button" className="x-icon" aria-label="Close" onClick={leave}><X size={18}/></button></header><div className="x-modal-body">{children}</div>{asking?<footer className="x-asking" role="alert"><strong>Close without saving?</strong><span className="x-spacer"/><button type="button" className="x-btn" autoFocus onClick={()=>setAsking(false)}>Keep editing</button><button type="button" className="x-btn danger" onClick={close}>Discard</button></footer>:footer&&<footer>{footer}</footer>}</T></div>;
 }
 export function Menu({label,icon:I,children,className='x-btn',align='left',title,plain,badge}){
- const [open,setOpen]=useState(false),ref=useRef();
- useEffect(()=>{if(!open)return;const out=e=>{if(!ref.current?.contains(e.target))setOpen(false);},esc=e=>{if(e.key==='Escape'){e.preventDefault();setOpen(false);}};addEventListener('mousedown',out);addEventListener('keydown',esc,true);return()=>{removeEventListener('mousedown',out);removeEventListener('keydown',esc,true);};},[open]);
- return <div className="x-menu" ref={ref}><button type="button" className={className} title={title} aria-label={title} aria-expanded={open} aria-haspopup="true" onClick={e=>{e.stopPropagation();setOpen(!open);}}>{I&&<I size={15}/>}{label}{label&&!plain&&<ChevronDown size={13}/>}{badge>0&&<b>{badge}</b>}</button>{open&&<div className={'x-pop '+align} onClick={e=>e.stopPropagation()}>{typeof children==='function'?children(()=>setOpen(false)):children}</div>}</div>;
+ const [open,setOpen]=useState(false),[ref,pop,style]=useAnchor(open,align);
+ useEffect(()=>{if(!open)return;const out=e=>{if(!ref.current?.contains(e.target))setOpen(false);},esc=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setOpen(false);ref.current?.querySelector('button')?.focus();}};addEventListener('mousedown',out);addEventListener('keydown',esc,true);return()=>{removeEventListener('mousedown',out);removeEventListener('keydown',esc,true);};},[open]);
+ return <div className="x-menu" ref={ref}><button type="button" className={className} title={title} aria-label={title} aria-expanded={open} aria-haspopup="true" onClick={e=>{e.stopPropagation();setOpen(!open);}}>{I&&<I size={15}/>}{label}{label&&!plain&&<ChevronDown size={13}/>}{badge>0&&<b>{badge}</b>}</button>{open&&<div ref={pop} style={style} className="x-pop" onClick={e=>e.stopPropagation()}>{typeof children==='function'?children(()=>setOpen(false)):children}</div>}</div>;
 }
 export const Item=({icon:I,children,onClick,danger,checked})=><button type="button" className={'x-item'+(danger?' danger':'')} onClick={onClick}>{I&&<I size={15}/>}<span>{children}</span>{checked&&<Check size={14}/>}</button>;
 export const Field=({label,hint,children,span})=><label className={'x-field'+(span?' span':'')}><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;

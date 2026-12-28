@@ -9,6 +9,7 @@ import {renderTemplate} from './crm.jsx';
 import {Ctx,prefetch,prefetchPage,clearCache,useRoute,href,readRoute,Skeleton,Avatar,Empty,Menu} from './v3/core.jsx';
 import {AddLead,CommandBar,useNotifications} from './v3/shell.jsx';
 import {useAnchor} from './v3/anchor.js';
+import {MeetingAlerts} from './v3/meeting-alerts.jsx';
 import {phoneHref,smsHref,whatsappHref} from './contact.js';
 import {readAuthLink} from './auth-link.js';
 import {SetPassword,PasswordInput} from './password.jsx';
@@ -101,6 +102,7 @@ function Workspace({session,member}){
   <Suspense fallback={null}>{route.params.lead&&<LeadPanel key={route.params.lead} id={route.params.lead} close={closeLead} legacy={legacy}/>}
   {modal?.type==='new'?<AddLead initial={modal.d} close={close}/>:modal?.type==='meeting'?<MeetingDialog initial={modal.d} close={close}/>:modal?.type==='task'?<TaskDialog initial={modal.d} close={close}/>:modal&&<Composer key={modal.type+(modal.lead?.id||modal.request?.id||'')} modal={modal} close={close} leads={callLeads} phones={phones} isMobile={isMobile} deviceId={deviceId} config={config} templates={templates} employee={member.name||member.email} activities={[]} notes={[]} busy={busy} setBusy={setBusy} notify={notify} queueCall={queueCall} launchMessage={launchMessage} run={run} log={log} uid={uid} onDeleted={closeLead} supabase={supabase} api={api}/>}
   </Suspense>{search&&<CommandBar close={()=>setSearch(false)} pages={nav.flatMap(([,l])=>l)}/>}
+  <MeetingAlerts/>
   {toast&&<div className={'x-toast'+(toast.error?' error':'')} role={toast.error?'alert':'status'}>{toast.error?<AlertCircle size={18}/>:<CheckCircle2 size={18}/>}<span>{toast.text}</span><button className="x-icon" aria-label="Dismiss" onClick={()=>setToast(null)}><X size={15}/></button></div>}</div></Ctx.Provider>;
 }
 function CallMenu({calls,leads,log,clear}){return <Menu icon={Phone} className="x-icon x-bell" title={`${calls.length} calls without a result`} badge={calls.length} align="right">{close=><div className="x-notes"><header><strong>Calls without a result</strong><button className="x-link" onClick={()=>{close();clear(calls.map(c=>c.id));}}>Clear all</button></header>{calls.map(c=><div className="x-call" key={c.id}><div><strong>{leads.find(l=>l.id===c.lead_id)?.name||'Lead'}</strong><small>{new Date(c.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})} · {c.status==='opened'?'dialer opened':'waiting on phone'}</small></div><button className="x-link" onClick={()=>{close();log(c);}}>Log result</button><button className="x-icon" aria-label="Clear this call" onClick={()=>clear([c.id])}><X size={14}/></button></div>)}<p className="x-muted">Clearing keeps the lead and its history.</p></div>}</Menu>;}

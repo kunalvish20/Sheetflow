@@ -71,6 +71,10 @@ Then open http://localhost:8787. The first sign-in still depends on your interne
 
 On Vercel the API runs in Mumbai (`regions` in `vercel.json`). If your team or Supabase project is elsewhere, change it to the closest Vercel region.
 
+## Meeting alerts
+
+Five minutes before a meeting, the person attending gets a popup with a Join button and a sound, while SheetFlow is open in a tab. After allowing notifications they also get one when they are in another tab or app. Try it with Settings → My preferences → Test alert. Phones often pause background tabs, so an alert there is only certain while SheetFlow is on screen. Nothing is shown when SheetFlow is closed.
+
 ## Limits to know
 
 - Actual Meet attendance, recordings and transcripts are not read from Google. Your team marks each meeting completed or no-show.

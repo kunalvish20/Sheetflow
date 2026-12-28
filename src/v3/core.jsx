@@ -73,10 +73,10 @@ export function Modal({title,text,close,children,footer,wide,onSubmit}){
  const T=onSubmit?'form':'div';
  return <div className="x-overlay" onMouseDown={e=>e.target===e.currentTarget&&close()}><T ref={box} tabIndex={-1} className={'x-modal'+(wide?' wide':'')} role="dialog" aria-modal="true" aria-label={title} onKeyDown={trap} onSubmit={onSubmit?e=>{e.preventDefault();onSubmit();}:undefined}><header><div><h2>{title}</h2>{text&&<p>{text}</p>}</div><button type="button" className="x-icon" aria-label="Close" onClick={close}><X size={18}/></button></header><div className="x-modal-body">{children}</div>{footer&&<footer>{footer}</footer>}</T></div>;
 }
-export function Menu({label,icon:I,children,className='x-btn',align='left',title,plain}){
+export function Menu({label,icon:I,children,className='x-btn',align='left',title,plain,badge}){
  const [open,setOpen]=useState(false),ref=useRef();
  useEffect(()=>{if(!open)return;const out=e=>{if(!ref.current?.contains(e.target))setOpen(false);},esc=e=>{if(e.key==='Escape'){e.preventDefault();setOpen(false);}};addEventListener('mousedown',out);addEventListener('keydown',esc,true);return()=>{removeEventListener('mousedown',out);removeEventListener('keydown',esc,true);};},[open]);
- return <div className="x-menu" ref={ref}><button type="button" className={className} title={title} aria-label={title} aria-expanded={open} aria-haspopup="true" onClick={e=>{e.stopPropagation();setOpen(!open);}}>{I&&<I size={15}/>}{label}{label&&!plain&&<ChevronDown size={13}/>}</button>{open&&<div className={'x-pop '+align} onClick={e=>e.stopPropagation()}>{typeof children==='function'?children(()=>setOpen(false)):children}</div>}</div>;
+ return <div className="x-menu" ref={ref}><button type="button" className={className} title={title} aria-label={title} aria-expanded={open} aria-haspopup="true" onClick={e=>{e.stopPropagation();setOpen(!open);}}>{I&&<I size={15}/>}{label}{label&&!plain&&<ChevronDown size={13}/>}{badge>0&&<b>{badge}</b>}</button>{open&&<div className={'x-pop '+align} onClick={e=>e.stopPropagation()}>{typeof children==='function'?children(()=>setOpen(false)):children}</div>}</div>;
 }
 export const Item=({icon:I,children,onClick,danger,checked})=><button type="button" className={'x-item'+(danger?' danger':'')} onClick={onClick}>{I&&<I size={15}/>}<span>{children}</span>{checked&&<Check size={14}/>}</button>;
 export const Field=({label,hint,children,span})=><label className={'x-field'+(span?' span':'')}><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;

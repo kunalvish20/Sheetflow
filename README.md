@@ -71,6 +71,10 @@ Then open http://localhost:8787. The first sign-in still depends on your interne
 
 On Vercel the API runs in Mumbai (`regions` in `vercel.json`). If your team or Supabase project is elsewhere, change it to the closest Vercel region.
 
+## Customize a pipeline
+
+Pipelines → Customize lets each person choose and order the views, the fields on the board, table and list, field names, row height and visible stages. Changes save by themselves and only that person sees them, on every device. People who can manage pipelines can choose **Set for team** to make their layout the default, and may replace everyone's own layouts. Stages, colors and new fields belong to the pipeline itself: use Edit pipeline.
+
 ## Meeting alerts
 
 Five minutes before a meeting, the person attending gets a popup with a Join button and a sound, while SheetFlow is open in a tab. After allowing notifications they also get one when they are in another tab or app. Try it with Settings → My preferences → Test alert. Phones often pause background tabs, so an alert there is only certain while SheetFlow is on screen. Nothing is shown when SheetFlow is closed.

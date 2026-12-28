@@ -129,6 +129,17 @@ test('existing SMTP email, notifications by email, cron and old routes still wor
  for(const p of ['search?q=paytm','contacts','companies','campaigns','resources','imports','audit'])await ok('admin','GET','v3/'+p);assert.ok(!JSON.stringify(await ok('admin','GET','v3/audit')).includes('SECRET'));
  const x=await ok('admin','POST','v3/campaigns',{name:'Diwali',channel:'meta_ads',cost:'5000'});await ok('admin','PATCH','v3/campaigns/'+x.id,{status:'active'});
 });
+test('pipeline layouts: private to each person, team default from the admin, replace for everyone',async()=>{
+ const boot=async w=>ok(w,'GET','v3/boot'),p=(await boot('admin')).pipelines[0].id,of=async w=>(await boot(w)).layouts[p];
+ assert.deepEqual(await of('a'),{team:null,mine:null});
+ await Promise.all([1,2,3].map(()=>ok('a','PUT','v3/layout/'+p,{scope:'mine',config:{list:['title','value'],density:'compact'}})));
+ assert.equal((await of('a')).mine.density,'compact');assert.equal((await of('b')).mine,null);assert.equal(Number((await db.query("select count(*) n from public.sf_views where name='__mine__'")).rows[0].n),1);
+ await code(403,'a','PUT','v3/layout/'+p,{scope:'team',config:{}});await ok('admin','PUT','v3/layout/'+p,{scope:'team',config:{view:'list',labels:{stage:'Status'}}});
+ assert.equal((await of('b')).team.labels.stage,'Status');assert.equal((await of('a')).mine.density,'compact','own layout stays');assert.ok(!(await boot('a')).views.some(v=>v.name.startsWith('__')));
+ const fake=await ok('a','POST','v3/views',{entity:'deals',pipeline_id:p,name:'__team__',shared:true,config:{view:'chart'}});assert.equal(fake.name,'team__');assert.equal((await of('b')).team.view,'list');
+ await ok('admin','PUT','v3/layout/'+p,{scope:'team',replace:true,config:{view:'table'}});assert.deepEqual(await of('a'),{team:{view:'table'},mine:null});
+ await ok('b','PUT','v3/layout/'+p,{scope:'mine',config:{view:'board'}});await ok('b','DELETE','v3/layout/'+p);assert.equal((await of('b')).mine,null);
+});
 test('files on deals follow the deal, disabled people lose access at once, worksheet names can be corrected',async()=>{
  const id=await lead('a','Files','9844444444'),deal=(await ok('a','GET','v3/leads/'+id)).deals[0].id,x=await ok('a','POST','v3/resources/upload',{filename:'q.pdf',size:9});supa.files.set(x.bucket+'/'+x.path,{data:Buffer.from('%PDF-1.7'),type:x.mime});
  const r=await ok('a','POST','v3/resources',{kind:'file',title:'Quote',access:'private',file:{path:x.path,filename:'q.pdf',size:9},link:{entity:'deal',id:deal}});assert.equal((await ok('a','GET','v3/attachments/deal/'+deal))[0].id,r.id);

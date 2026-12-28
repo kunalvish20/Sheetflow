@@ -3,6 +3,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {cleanRow,cleanPhone} from './clean.js';
 import {planAssignments} from './plan.js';
 import {hash,isMeetUrl} from './google.js';
+import {TEAM,MINE,isLayout,layoutId,cleanLayout} from './layout.js';
 
 export const PERMISSIONS=['manage_lists','manage_campaigns','manage_pipelines','import','export','bulk_actions','manage_resources','view_audit'];
 const DEFAULTS={admin:PERMISSIONS,manager:['manage_lists','manage_campaigns','import','export','bulk_actions','manage_resources'],sales:['manage_lists','import','export','bulk_actions'],member:[]};
@@ -55,7 +56,8 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
   const [ws,members,teams,pipelines,pm,stages,fields,lists,lm,campaigns,g,views]=await Promise.all([workspace(),rpc('sf_workload',{}),from('sf_teams').select('*').order('name').then(check),from('sf_pipelines').select('*').is('archived_at',null).order('position').then(check),from('sf_pipeline_members').select('*').then(check),from('sf_stages').select('*').order('position').then(check),from('sf_custom_fields').select('*').order('position').then(check),
    from('sf_lists').select('id,name,owner_id,campaign_id').is('archived_at',null).order('name').then(check),from('sf_list_members').select('*').then(check),from('sf_campaigns').select('id,name,status,channel').is('archived_at',null).order('name').then(check),google.configured()?google.account(req.uid):null,from('sf_views').select('*').order('name').then(check)]);
   const mine=pipelines.filter(p=>!p.restricted||isAdmin(req)||p.owner_id===req.uid||pm.some(x=>x.pipeline_id===p.id&&x.member_id===req.uid));
-  res.json({me:req.uid,workspace:isAdmin(req)?ws:{brand:ws.brand},perms:permsFor(req.member.role,ws.role_perms),members,teams,lists:lists.map(l=>({...l,members:lm.filter(x=>x.list_id===l.id).map(x=>x.member_id)})),campaigns,views:views.filter(v=>v.shared||v.owner_id===req.uid),
+  res.json({me:req.uid,workspace:isAdmin(req)?ws:{brand:ws.brand},perms:permsFor(req.member.role,ws.role_perms),members,teams,lists:lists.map(l=>({...l,members:lm.filter(x=>x.list_id===l.id).map(x=>x.member_id)})),campaigns,views:views.filter(v=>!isLayout(v)&&(v.shared||v.owner_id===req.uid)),
+   layouts:Object.fromEntries(mine.map(p=>[p.id,{team:views.find(v=>v.pipeline_id===p.id&&v.name===TEAM)?.config||null,mine:views.find(v=>v.pipeline_id===p.id&&v.name===MINE&&v.owner_id===req.uid)?.config||null}])),
    pipelines:mine.map(p=>({...p,members:pm.filter(x=>x.pipeline_id===p.id).map(x=>x.member_id),stages:stages.filter(s=>s.pipeline_id===p.id),fields:fields.filter(f=>f.pipeline_id===p.id)})),
    google:{configured:google.configured(),missing:isAdmin(req)?google.missing():[],redirect:isAdmin(req)?google.redirectUri():'',connected:g?.status==='connected',status:g?.status||'none',email:g?.email||'',scopes:g?.scopes||[],calendar_id:g?.calendar_id||''},email:emailReady()});
  }));
@@ -138,9 +140,18 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
   res.json(saved[0]);
  }));
  r.get('/deals/:id/history',wrap(async(req,res)=>{const d=check(await from('sf_deals').select('lead_id').eq('id',uuid(req.params.id)).maybeSingle());if(!d)throw fail(404,'Deal not found');await seesLead(req,d.lead_id);res.json(check(await from('sf_deal_history').select('*').eq('deal_id',req.params.id).order('created_at',{ascending:false})));}));
- r.post('/views',wrap(async(req,res)=>{const b=req.body,row={owner_id:req.uid,entity:pick(b.entity,['leads','deals'],'View type'),pipeline_id:opt(b.pipeline_id),name:str(b.name,60,'View name',true),shared:b.shared===true,config:b.config&&JSON.stringify(b.config).length<20000?b.config:{}};res.json(check(await from('sf_views').insert(row).select().single()));}));
+ // Pipeline layouts: everyone has their own; people who manage pipelines also set the team default.
+ r.put('/layout/:pipeline',wrap(async(req,res)=>{
+  const id=await seesPipeline(req,req.params.pipeline),team=req.body.scope==='team',config=cleanLayout(req.body.config);
+  if(team&&!permsFor(req.member.role,(await workspace()).role_perms).includes('manage_pipelines'))throw fail(403,'Only people who manage pipelines can set the team layout.');
+  check(await from('sf_views').upsert({id:layoutId(id,team?null:req.uid),owner_id:req.uid,entity:'deals',pipeline_id:id,name:team?TEAM:MINE,shared:team,config,updated_at:today()}));
+  if(team){if(req.body.replace===true)check(await from('sf_views').delete().eq('pipeline_id',id).eq('name',MINE));await audit(req,'update','pipeline',id,'Team layout saved'+(req.body.replace===true?' and applied to everyone':''));}
+  res.json({config});
+ }));
+ r.delete('/layout/:pipeline',wrap(async(req,res)=>{check(await from('sf_views').delete().eq('id',layoutId(uuid(req.params.pipeline),req.uid)));res.json({ok:true});}));
+ r.post('/views',wrap(async(req,res)=>{const b=req.body,row={owner_id:req.uid,entity:pick(b.entity,['leads','deals'],'View type'),pipeline_id:opt(b.pipeline_id),name:str(b.name,60,'View name',true).replace(/^_+/,'')||'View',shared:b.shared===true,config:b.config&&JSON.stringify(b.config).length<20000?b.config:{}};res.json(check(await from('sf_views').insert(row).select().single()));}));
  const ownView=async req=>{const v=check(await from('sf_views').select('*').eq('id',uuid(req.params.id)).maybeSingle());if(!v||(v.owner_id!==req.uid&&!isAdmin(req)))throw fail(404,'View not found');return v;};
- r.patch('/views/:id',wrap(async(req,res)=>{const v=await ownView(req),b=req.body,p={updated_at:today()};if('name' in b)p.name=str(b.name,60,'View name',true);if('shared' in b)p.shared=b.shared===true;if(b.config&&JSON.stringify(b.config).length<20000)p.config=b.config;if('is_default' in b){p.is_default=b.is_default===true;if(p.is_default)check(await from('sf_views').update({is_default:false}).eq('owner_id',v.owner_id).eq('entity',v.entity));}res.json(check(await from('sf_views').update(p).eq('id',v.id).select().single()));}));
+ r.patch('/views/:id',wrap(async(req,res)=>{const v=await ownView(req),b=req.body,p={updated_at:today()};if(isLayout(v))throw fail(404,'View not found');if('name' in b)p.name=str(b.name,60,'View name',true).replace(/^_+/,'')||'View';if('shared' in b)p.shared=b.shared===true;if(b.config&&JSON.stringify(b.config).length<20000)p.config=b.config;if('is_default' in b){p.is_default=b.is_default===true;if(p.is_default)check(await from('sf_views').update({is_default:false}).eq('owner_id',v.owner_id).eq('entity',v.entity));}res.json(check(await from('sf_views').update(p).eq('id',v.id).select().single()));}));
  r.delete('/views/:id',wrap(async(req,res)=>{const v=await ownView(req);check(await from('sf_views').delete().eq('id',v.id));res.json({ok:true});}));
 
  // ── Assignment and bulk actions ──

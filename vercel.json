@@ -4,6 +4,19 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "crons": [
-    {"path": "/api/cron", "schedule": "0 3 * * *"}
+    {
+      "path": "/api/cron",
+      "schedule": "0 3 * * *"
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/meet/(.*)",
+      "destination": "/api"
+    }
   ]
 }

@@ -1,4 +1,87 @@
-# Sheetflow Team CRM v2
+# SheetFlow CRM v3
+
+A private sales workspace for one company: React and Vite, Express, Supabase (Auth, Postgres, row-level security, Storage), Google Sheets, Google Calendar and Meet, and SMTP or Resend email.
+
+## Try it with made-up data
+
+```powershell
+npm install
+npm run demo
+```
+
+Open http://localhost:5199. The sign-in details are printed in the terminal. The demo runs on an in-memory database and never contacts your Supabase, Google or email accounts. Everything resets when you stop it.
+
+## Upgrade an existing v2 workspace
+
+1. Take a backup in Supabase.
+2. In Supabase → SQL Editor, run `supabase/migrations/20261228_v3_platform.sql` once. Run the two older migrations first if you have not.
+3. Run `npm install`, then `npm run dev`, and open http://localhost:5173.
+4. Optional: follow [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md) for real Meet links.
+
+Existing leads, notes, follow-ups, sheets, users and SMTP settings are kept. Each existing lead gets one deal in the General Sales pipeline. See [docs/DATABASE.md](docs/DATABASE.md).
+
+## What is where
+
+| Area | Use it for |
+|---|---|
+| Data dump | Import Excel, CSV, pasted rows or Google Sheets. Cleans phones to +91, checks duplicates, previews, keeps error reports |
+| Lead lists | Named groups such as "December cold leads" |
+| All leads | Every lead. Filters, saved views, bulk assign |
+| Campaigns | Where leads came from, cost and revenue |
+| Pipelines | Separate pipelines, each as board, table, list, charts, calendar or timeline |
+| Meetings, Calendar | Scheduling, Meet links, `/meet/company-client` links, outcomes, notes |
+| Tasks and follow-ups | Own, team and client work, repeating tasks |
+| Team collaboration | Handover, leave cover, accept or decline, workload |
+| Resources | Files, links and articles with versions and access |
+| Reports, Audit log | Sales, campaign, team and meeting reports; change history |
+
+**Lists, campaigns and pipelines are different things.** A list is a group. A campaign is a source. A pipeline is the sales process. One lead can be in all three without being copied.
+
+## Roles
+
+| Role | Sees | Can do by default |
+|---|---|---|
+| Administrator | Everything | Everything |
+| Sales manager | Own and managed team's records | Assign, campaigns, lists, import, export, resources |
+| Salesperson | Own and shared records | Assign and hand over own leads, lists, import, export |
+| Member | Own and shared records | Basic work; not in lead rotation |
+
+Change the defaults in Settings → Workspace. The seat limit (5 at first) is there too.
+
+## Checks
+
+```powershell
+npm test
+npm run test:render
+npm run build
+```
+
+`npm test` runs the real SQL and API on an in-memory database. Google and email are mocks in these tests.
+
+## Speed
+
+Pages show the last known data at once and refresh it in the background. After sign-in, the other pages load quietly so they are ready when you open them. The development server (`npm run dev`) is slower than the real build. For daily use on one computer:
+
+```powershell
+npm run build
+npm start
+```
+
+Then open http://localhost:8787. The first sign-in still depends on your internet connection and the distance to your Supabase region.
+
+## Limits to know
+
+- Actual Meet attendance, recordings and transcripts are not read from Google. Your team marks each meeting completed or no-show.
+- Browsers cannot confirm that a call, WhatsApp or SMS really happened. Record the outcome by hand.
+- Imports take up to 20,000 rows and 15 MB at a time; exports up to 10,000 rows.
+- The board, calendar, timeline and per-person charts load up to 500 deals at once. Column totals always include all deals.
+- On Vercel's free plan, scheduled work such as email notifications and sheet sync runs once a day. In-app reminders still run every minute through Supabase `pg_cron`. Use an always-on Node host for frequent email and sync.
+
+The sections below are the original v2 setup guide and still apply.
+
+---
+
+## v2 setup guide
 
 A private five-seat team workspace: React/Vite, Express, Supabase Auth/Postgres/RLS/Realtime, Google Sheets and optional Gmail SMTP or Resend. Each person has their own login. One workspace per deployment (not a public multi-tenant SaaS). The administrator can see and reassign all leads; sales and non-sales members see their own assigned leads. New sheet leads are distributed to active Sales members only, using a persistent database cursor and transaction lock.
 
@@ -104,6 +187,10 @@ For direct lead emails, set `EMAIL_PROVIDER=smtp`, `SMTP_HOST=smtp.gmail.com`, `
 For an existing v2 workspace, keep the existing `sf_*` tables. Run [the additive CRM migration](supabase/migrations/20261201_crm_upgrade.sql) once in Supabase SQL Editor before using the upgraded UI. It adds priority, tags, deal value, contact timestamps, notes, follow-ups, templates, preferences, notifications, call details, and activity metadata. Existing leads, source connections, users, stages, notes, and SMTP settings remain. Existing lead notes are copied into the internal notes table, and accepted communication history is used to backfill last-contact timestamps. The Google Sheets importer continues to update only mapped contact fields.
 
 After applying the migration, restart `npm run dev` or redeploy the Node server and built frontend. Use `npm.cmd run dev` in PowerShell if your execution policy blocks `npm.ps1`. The PWA shell is registered only in production over HTTPS or localhost. It caches static assets, never API responses or CRM data.
+
+Then run `supabase/migrations/20261226_bug_fixes.sql` once, before deploying the matching app version. It fixes adding leads and deleting leads that have notes, moves edit-form notes into the profile, and schedules follow-up reminders every minute with Supabase `pg_cron`, so reminders do not depend on Vercel's daily cron. While an admin keeps the CRM open, enabled sheets also sync every five minutes.
+
+Password reset and invitation links open a Set your password screen. Add the deployed CRM address in Supabase Authentication → URL Configuration as both the Site URL and an allowed redirect URL.
 
 The notes mention picker uses the part of a teammate's email before `@`. Only the lead's owner and an active admin can be notified. Employee invitations use Supabase Auth email; configure Auth SMTP if invitations must arrive reliably. Reminder notifications are generated by the Node server's periodic task or Vercel's configured cron. Browser calling, WhatsApp and SMS cannot verify delivery or call connection; log outcomes manually.
 

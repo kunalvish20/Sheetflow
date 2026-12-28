@@ -48,3 +48,5 @@
 
 /* Team workspace extensions */
 .source-form{display:grid;gap:12px;margin:16px 0}.source-card{border:1px solid #e2e7e3;border-radius:12px;padding:16px;margin:12px 0;min-width:0}.source-card h3{margin:0;font-size:15px}.source-card details{margin-top:14px;border-top:1px solid #e2e7e3;padding-top:12px}.source-card summary{cursor:pointer;font-size:13px;font-weight:600;color:#315b48;margin-bottom:12px}.source-card details label{margin-bottom:10px}.breakword{overflow-wrap:anywhere;word-break:break-word}.team-row{display:flex;align-items:center;gap:12px;padding:16px 20px;border-top:1px solid #e7ebe8;flex-wrap:wrap}.team-identity{flex:1;min-width:150px;overflow-wrap:anywhere;display:grid;gap:4px}.team-identity small{font-size:12px;color:#66736b}.team-row select{max-width:140px}.center{text-align:center;padding:24px}.center h2{margin-top:20px}.center p{max-width:400px}.source-card .button-row{flex-wrap:wrap}@media(max-width:650px){.team-row{gap:8px;padding:14px}.team-identity{flex:1 1 75%}.team-row select{flex:1;max-width:none}.source-card{padding:12px}.settings-grid{min-width:0}}
+
+.set-password{width:min(360px,90vw);text-align:left}

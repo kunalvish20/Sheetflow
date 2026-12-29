@@ -17,6 +17,8 @@ export function chime(){
  if(!audio||audio.state!=='running')return false;
  const at=audio.currentTime+.02;for(const [i,f] of [659.25,880,659.25,880].entries()){const o=audio.createOscillator(),g=audio.createGain(),t=at+i*.26;o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.22,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.24);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.25);}return true;
 }
+// A short, quieter sound for messages and other notifications.
+export function ping(){if(!audio||audio.state!=='running')return false;const at=audio.currentTime+.02;for(const [i,f] of [740,988].entries()){const o=audio.createOscillator(),g=audio.createGain(),t=at+i*.1;o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.1,t+.015);g.gain.exponentialRampToValueAtTime(.001,t+.18);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.2);}return true;}
 export async function systemNotice(m,now=Date.now()){
  if(canNotify()!=='granted')return false;
  const title=countdown(m.starts_at,now)+': '+m.title,options={body:[[m.client_name,m.company].filter(Boolean).join(', '),time(m.starts_at)].filter(Boolean).join(' · '),icon:'/icon.svg',tag:'meeting-'+alertKey(m),requireInteraction:true,data:{join:m.meet_url?'/meet/'+m.slug:'',page:'/#/meetings'}};
@@ -25,9 +27,9 @@ export async function systemNotice(m,now=Date.now()){
  try{const n=new Notification(title,options);n.onclick=()=>{window.focus();location.hash='#/meetings';n.close();};return true;}catch{return false;}
 }
 export function MeetingAlerts(){
- const {api,me,prefs,version,go}=useApp(),[meetings,setMeetings]=useState([]),[now,setNow]=useState(Date.now()),[done,setDone]=useState(()=>read(DONE)),[test,setTest]=useState(null),muted=prefs.muted_kinds?.includes('meeting_reminder'),title=useRef(null);
+ const {api,me,prefs,version,go,can}=useApp(),off=!can('use_meetings'),[meetings,setMeetings]=useState([]),[now,setNow]=useState(Date.now()),[done,setDone]=useState(()=>read(DONE)),[test,setTest]=useState(null),muted=prefs.muted_kinds?.includes('meeting_reminder'),title=useRef(null);
  // Runs in background tabs too. Only the next few minutes are asked for.
- useEffect(()=>{if(muted)return;let stop=false;const load=()=>api('v3/meetings?'+new URLSearchParams({from:new Date(Date.now()-10*60000).toISOString(),to:new Date(Date.now()+20*60000).toISOString()})).then(r=>{if(!stop)setMeetings(r);}).catch(()=>{}),wake=()=>{if(document.visibilityState==='visible'){setNow(Date.now());load();}};load();const a=setInterval(load,60000);document.addEventListener('visibilitychange',wake);addEventListener('online',load);return()=>{stop=true;clearInterval(a);document.removeEventListener('visibilitychange',wake);removeEventListener('online',load);};},[version,muted]);
+ useEffect(()=>{if(muted||off)return;let stop=false;const load=()=>api('v3/meetings?'+new URLSearchParams({from:new Date(Date.now()-10*60000).toISOString(),to:new Date(Date.now()+20*60000).toISOString()})).then(r=>{if(!stop)setMeetings(r);}).catch(()=>{}),wake=()=>{if(document.visibilityState==='visible'){setNow(Date.now());load();}};load();const a=setInterval(load,60000);document.addEventListener('visibilitychange',wake);addEventListener('online',load);return()=>{stop=true;clearInterval(a);document.removeEventListener('visibilitychange',wake);removeEventListener('online',load);};},[version,muted,off]);
  useEffect(()=>{const t=setInterval(()=>setNow(Date.now()),5000),other=e=>{if(e.key===DONE)setDone(read(DONE));},demo=e=>{setNow(Date.now());setTest(e.detail);};addEventListener('storage',other);addEventListener('sf-test-alert',demo);addEventListener('pointerdown',unlock);addEventListener('keydown',unlock);return()=>{clearInterval(t);removeEventListener('storage',other);removeEventListener('sf-test-alert',demo);removeEventListener('pointerdown',unlock);removeEventListener('keydown',unlock);};},[]);
  const due=[...(test?[test]:[]),...(muted?[]:dueMeetings(meetings,me,now,done))],keys=due.map(alertKey).join();
  useEffect(()=>{

@@ -4,21 +4,25 @@ import {PGlite} from '@electric-sql/pglite';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {startRealtime,REALTIME_SQL} from './local-realtime.mjs';
 
 const root=new URL('../supabase/',import.meta.url);
 const sql=name=>readFileSync(new URL(name,root),'utf8');
-export const V3='migrations/20261228_v3_platform.sql';
-export async function createDatabase({v3=true}={}){
+export const V3='migrations/20261228_v3_platform.sql',CALLS='migrations/20261229_phone_calls.sql',HUB='migrations/20261230_chat_resources_notifications.sql',ACCESS='migrations/20261231_employee_access.sql';
+export async function createDatabase({v3=true,calls=v3,hub=v3,access=hub}={}){
  const db=new PGlite();
  await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema auth;
  create table auth.users(id uuid primary key default gen_random_uuid(),email text,password text,raw_user_meta_data jsonb default '{}');
  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.uid',true),'')::uuid $$;
- grant usage on schema auth,public to anon,authenticated,service_role;grant execute on function auth.uid() to anon,authenticated,service_role;`);
+ grant usage on schema auth,public to anon,authenticated,service_role;grant execute on function auth.uid() to anon,authenticated,service_role;${REALTIME_SQL}`);
  await db.exec(sql('schema.sql'));
  await db.exec(sql('migrations/20261201_crm_upgrade.sql'));
  // pg_cron does not exist in PGlite: run only the transactional part of this migration.
  await db.exec(sql('migrations/20261226_bug_fixes.sql').split('-- 4. Check due')[0]);
  if(v3)await db.exec(sql(V3));
+ if(calls)await db.exec(sql(CALLS));
+ if(hub)await db.exec(sql(HUB));
+ if(access)await db.exec(sql(ACCESS));
  return db;
 }
 export async function addUser(db,{email,name,role='sales',status='active',password='local-test-password'}){
@@ -41,7 +45,7 @@ function condition(col,raw){
 }
 const splitTop=s=>{const out=[];let depth=0,cur='';for(const c of s){if(c==='(')depth++;if(c===')')depth--;if(c===','&&!depth){out.push(cur);cur='';}else cur+=c;}return [...out,cur];};
 export function startSupabase(db,port=0,{serviceKey='local-service-key'}={}){
- const files=new Map(),b64=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+ const files=new Map(),links=new Map(),b64=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
  const token=u=>`${b64({alg:'none',typ:'JWT'})}.${b64({sub:u.id,email:u.email,role:'authenticated',exp:Math.floor(Date.now()/1000)+86400})}.local`;
  const uidOf=t=>{try{return JSON.parse(Buffer.from(t.split('.')[1],'base64url')).sub;}catch{return null;}};
  const session=u=>({access_token:token(u),refresh_token:'local-'+u.id,token_type:'bearer',expires_in:86400,expires_at:Math.floor(Date.now()/1000)+86400,user:{id:u.id,email:u.email,aud:'authenticated',app_metadata:{},user_metadata:{},created_at:new Date().toISOString()}});
@@ -55,12 +59,19 @@ export function startSupabase(db,port=0,{serviceKey='local-service-key'}={}){
    const bearer=(req.headers.authorization||'').replace(/^Bearer /,'');const isService=bearer===serviceKey,uid=isService?null:uidOf(bearer);
    const path=url.pathname;
    if(path==='/auth/v1/token'){const b=json();const u=(await db.query(b.refresh_token?'select * from auth.users where id::text=$1':'select * from auth.users where email=$1 and password=$2',b.refresh_token?[b.refresh_token.slice(6)]:[b.email,b.password])).rows[0];return u?send(200,session(u)):send(400,{error:'invalid_grant',error_description:'Invalid login credentials',msg:'Invalid login credentials'});}
+   if(path==='/auth/v1/admin/generate_link'&&isService){
+    const b=json(),old=(await db.query('select * from auth.users where email=$1',[b.email])).rows[0];if(b.type==='invite'&&old)return send(422,{code:422,error_code:'email_exists',msg:'A user with this email address has already been registered'});if(b.type!=='invite'&&!old)return send(404,{code:404,error_code:'user_not_found',msg:'User not found'});
+    const u=old||(await db.query('insert into auth.users(email,raw_user_meta_data) values($1,$2) returning *',[b.email,b.data||{}])).rows[0],code=randomUUID().replaceAll('-','');links.set(code,{id:u.id,type:b.type});return send(200,{...session(u).user,action_link:'http://x/verify',email_otp:'000000',hashed_token:code,redirect_to:'',verification_type:b.type});
+   }
+   if(path==='/auth/v1/verify'){const b=json(),l=links.get(b.token_hash);links.delete(b.token_hash);if(!l||l.type!==b.type)return send(403,{code:403,error_code:'otp_expired',msg:'Email link is invalid or has expired'});return send(200,session((await db.query('select * from auth.users where id=$1',[l.id])).rows[0]));}
+   if(path==='/auth/v1/user'&&req.method==='PUT'&&uid){const b=json();if(b.password)await db.query('update auth.users set password=$2 where id=$1',[uid,b.password]);return send(200,session((await db.query('select * from auth.users where id=$1',[uid])).rows[0]).user);}
    if(path==='/auth/v1/user'){const u=uid&&(await db.query('select * from auth.users where id=$1',[uid])).rows[0];return u?send(200,session(u).user):send(401,{msg:'invalid token'});}
    if(path==='/auth/v1/logout')return send(204);
    if(path.startsWith('/storage/v1/')){
     const p=decodeURIComponent(path.slice(12));
     if(p.startsWith('object/upload/sign/')){const key=p.slice(19);if(req.method==='POST')return send(200,{url:`/object/upload/sign/${key}?token=local`});files.set(key,{data:buffer,type:req.headers['content-type']});return send(200,{Key:key});}
     if(p.startsWith('object/sign/')){const key=p.slice(12);if(req.method==='POST')return files.has(key)?send(200,{signedURL:`/object/sign/${key}?token=local`}):send(400,{message:'Object not found',error:'not_found'});const f=files.get(key);return f?send(200,f.data,{'Content-Type':f.type?.startsWith('multipart')?'application/octet-stream':f.type||'application/octet-stream'}):send(404,{});}
+    if(p.startsWith('object/')&&req.method==='DELETE'){for(const k of json().prefixes||[])files.delete(p.slice(7)+'/'+k);return send(200,[]);}
     if(p.startsWith('object/')&&req.method==='GET'){const f=files.get(p.replace(/^object\/(authenticated\/)?/,''));return f?send(200,f.data,{'Content-Type':f.type||'application/octet-stream'}):send(400,{message:'not found'});}
     return send(404,{message:'unsupported storage call'});
    }
@@ -99,5 +110,6 @@ export function startSupabase(db,port=0,{serviceKey='local-service-key'}={}){
    send(result.status||200,result.body,result.headers);
   }catch(e){send(e.code==='42501'?403:400,{code:e.code||'XX000',message:e.message,details:null,hint:null});}
  });
- return new Promise(resolve=>server.listen(port,'127.0.0.1',()=>resolve({server,files,url:`http://127.0.0.1:${server.address().port}`,serviceKey,token,close:()=>new Promise(r=>{server.closeAllConnections();server.close(r);})})));
+ const realtime=startRealtime(db,server,uidOf);
+ return new Promise(resolve=>server.listen(port,'127.0.0.1',()=>resolve({server,files,realtime,url:`http://127.0.0.1:${server.address().port}`,serviceKey,token,close:()=>new Promise(r=>{realtime.close();server.closeAllConnections();server.close(r);})})));
 }

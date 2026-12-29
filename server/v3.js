@@ -4,24 +4,17 @@ import {cleanRow,cleanPhone} from './clean.js';
 import {planAssignments} from './plan.js';
 import {hash,isMeetUrl} from './google.js';
 import {TEAM,MINE,isLayout,layoutId,cleanLayout} from './layout.js';
+import {contentMatches,makeUploads} from './files.js';
+import {hubCheck} from './chat.js';
+import {permsFor,cleanRoles,pathNeeds,allowed,LEAD_PAGES,OFF} from './access.js';
 
-export const PERMISSIONS=['manage_lists','manage_campaigns','manage_pipelines','import','export','bulk_actions','manage_resources','view_audit'];
-const DEFAULTS={admin:PERMISSIONS,manager:['manage_lists','manage_campaigns','import','export','bulk_actions','manage_resources'],sales:['manage_lists','import','export','bulk_actions'],member:[]};
-export const permsFor=(role,saved={})=>role==='admin'?PERMISSIONS:PERMISSIONS.filter(p=>typeof saved?.[role]?.[p]==='boolean'?saved[role][p]:DEFAULTS[role]?.includes(p));
 export const slugify=s=>String(s||'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40).replace(/-+$/,'');
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL=/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]{2,}$/;
-const BUCKET='sheetflow-resources',MAX_FILE=25*1024*1024;
-const FILES={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',txt:'text/plain',csv:'text/csv',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
-// The first bytes must match the file extension, so a renamed file is rejected.
-export function contentMatches(ext,b){
- const hex=b.subarray(0,8).toString('hex');
- if(ext==='pdf')return b.subarray(0,5).toString()==='%PDF-';if(ext==='png')return hex.startsWith('89504e47');if(['jpg','jpeg'].includes(ext))return hex.startsWith('ffd8ff');
- if(ext==='webp')return b.subarray(8,12).toString()==='WEBP';if(['docx','xlsx','pptx'].includes(ext))return hex.startsWith('504b0304');if(['doc','xls','ppt'].includes(ext))return hex.startsWith('d0cf11e0');
- return ['txt','csv'].includes(ext)&&!b.includes(0);
-}
+const BUCKET='sheetflow-resources';
+export {contentMatches};
 
-export function createV3({env,service,auth,wrap,fail,check,google,sendMail,emailReady,sheetId,forgetMembers=()=>{}}){
+export function createV3({env,service,auth,wrap,fail,check,google,sendMail,emailReady,sheetId,forgetMembers=()=>{},push={soon(){},key:()=>''}}){
  const r=express.Router();
  const rpc=async(name,args)=>check(await service.rpc(name,args));
  const from=t=>service.from(t);
@@ -36,7 +29,8 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
  const workspace=async()=>check(await from('sf_workspace').select('*').eq('id',1).single());
  const isAdmin=req=>req.member.role==='admin';
  const name=req=>req.member.name||req.member.email;
- const can=p=>wrap(async(req,res,next)=>{req.perms??=permsFor(req.member.role,(await workspace()).role_perms);if(!req.perms.includes(p))throw fail(403,'You do not have permission for this. Ask your admin.');next();});
+ const can=p=>(req,res,next)=>next(req.perms.includes(p)?undefined:fail(403,'You do not have permission for this. Ask your admin.'));
+ const seesRecords=(req,entity)=>{if(!allowed(req.perms,entity==='deals'?['use_pipelines']:LEAD_PAGES))throw fail(403,OFF);};
  const admin=(req,res,next)=>isAdmin(req)?next():next(fail(403,'Admin access required.'));
  const scope=async req=>req.scope??=await rpc('sf_scope',{p_uid:req.uid});
  const seesLead=async(req,id)=>{if(!await rpc('sf_sees_lead',{p_uid:req.uid,p_lead:uuid(id,'Lead')}))throw fail(404,'Lead not available');return id;};
@@ -49,24 +43,28 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
  const selection=async(req,entity,b)=>{const ids=b.all?await query(req,entity,{...b.all,ids:'true'}):b.ids;if(!Array.isArray(ids)||!ids.length)throw fail(400,'Select at least one record');if(ids.length>10000)throw fail(400,'Select at most 10,000 records');ids.forEach(i=>uuid(i));return ids;};
  const rows=async(table,col,ids,cols='*')=>{const out=[];for(let i=0;i<ids.length;i+=150)out.push(...check(await from(table).select(cols).in(col,ids.slice(i,i+150))));return out;};
  const today=()=>new Date().toISOString();
+ // Resources attached to a record: its private files, plus hub resources this person may open.
+ const linked=async(req,links)=>{if(!links.length)return [];const [rows,vis]=await Promise.all([from('sf_resources').select('id,title,kind,url,category,access').in('id',links.map(x=>x.resource_id)).is('archived_at',null).then(check),service.rpc('sf_visible_resources',{p_uid:req.uid})]);return rows.filter(x=>vis.error||x.access==='private'||vis.data.includes(x.id)).map(({access,...x})=>x);};
  r.use(auth);
+ // Pages an admin turned off for this person are closed here too, not only hidden in the menu.
+ r.use((req,res,next)=>{const list=pathNeeds(req.method,req.path);next(!list||allowed(req.perms,list)?undefined:fail(403,OFF));});
 
  // ── Workspace ──
  r.get('/boot',wrap(async(req,res)=>{
-  const [ws,members,teams,pipelines,pm,stages,fields,lists,lm,campaigns,g,views]=await Promise.all([workspace(),rpc('sf_workload',{}),from('sf_teams').select('*').order('name').then(check),from('sf_pipelines').select('*').is('archived_at',null).order('position').then(check),from('sf_pipeline_members').select('*').then(check),from('sf_stages').select('*').order('position').then(check),from('sf_custom_fields').select('*').order('position').then(check),
+  const [ws,mineIds,members,teams,pipelines,pm,stages,fields,lists,lm,campaigns,g,views]=await Promise.all([workspace(),scope(req),rpc('sf_workload',{}),from('sf_teams').select('*').order('name').then(check),from('sf_pipelines').select('*').is('archived_at',null).order('position').then(check),from('sf_pipeline_members').select('*').then(check),from('sf_stages').select('*').order('position').then(check),from('sf_custom_fields').select('*').order('position').then(check),
    from('sf_lists').select('id,name,owner_id,campaign_id').is('archived_at',null).order('name').then(check),from('sf_list_members').select('*').then(check),from('sf_campaigns').select('id,name,status,channel').is('archived_at',null).order('name').then(check),google.configured()?google.account(req.uid):null,from('sf_views').select('*').order('name').then(check)]);
   const mine=pipelines.filter(p=>!p.restricted||isAdmin(req)||p.owner_id===req.uid||pm.some(x=>x.pipeline_id===p.id&&x.member_id===req.uid));
-  res.json({me:req.uid,workspace:isAdmin(req)?ws:{brand:ws.brand},perms:permsFor(req.member.role,ws.role_perms),members,teams,lists:lists.map(l=>({...l,members:lm.filter(x=>x.list_id===l.id).map(x=>x.member_id)})),campaigns,views:views.filter(v=>!isLayout(v)&&(v.shared||v.owner_id===req.uid)),
+  res.json({me:req.uid,workspace:isAdmin(req)?ws:{brand:ws.brand},perms:permsFor(req.member.role,ws.role_perms,req.member.access||{}),scope:mineIds,members,teams,lists:lists.map(l=>({...l,members:lm.filter(x=>x.list_id===l.id).map(x=>x.member_id)})),campaigns,views:views.filter(v=>!isLayout(v)&&(v.shared||v.owner_id===req.uid)),
    layouts:Object.fromEntries(mine.map(p=>[p.id,{team:views.find(v=>v.pipeline_id===p.id&&v.name===TEAM)?.config||null,mine:views.find(v=>v.pipeline_id===p.id&&v.name===MINE&&v.owner_id===req.uid)?.config||null}])),
    pipelines:mine.map(p=>({...p,members:pm.filter(x=>x.pipeline_id===p.id).map(x=>x.member_id),stages:stages.filter(s=>s.pipeline_id===p.id),fields:fields.filter(f=>f.pipeline_id===p.id)})),
-   google:{configured:google.configured(),missing:isAdmin(req)?google.missing():[],redirect:isAdmin(req)?google.redirectUri():'',connected:g?.status==='connected',status:g?.status||'none',email:g?.email||'',scopes:g?.scopes||[],calendar_id:g?.calendar_id||''},email:emailReady()});
+   google:{configured:google.configured(),missing:isAdmin(req)?google.missing():[],redirect:isAdmin(req)?google.redirectUri():'',connected:g?.status==='connected',status:g?.status||'none',email:g?.email||'',scopes:g?.scopes||[],calendar_id:g?.calendar_id||''},email:emailReady(),hub:'chat_settings' in ws,push_key:push.key()});push.soon();
  }));
  r.patch('/workspace',admin,wrap(async(req,res)=>{
   const before=await workspace(),p={updated_at:today()};
   if('brand' in req.body){p.brand=slugify(req.body.brand);if(!p.brand)throw fail(400,'Company name for meeting links is required');}
   if('seat_limit' in req.body){p.seat_limit=Number(req.body.seat_limit);if(!Number.isInteger(p.seat_limit)||p.seat_limit<1||p.seat_limit>500)throw fail(400,'Seats must be between 1 and 500');}
-  if('role_perms' in req.body){p.role_perms={};for(const role of ['manager','sales','member']){p.role_perms[role]={};for(const k of PERMISSIONS)if(typeof req.body.role_perms?.[role]?.[k]==='boolean')p.role_perms[role][k]=req.body.role_perms[role][k];}}
-  const row=check(await from('sf_workspace').update(p).eq('id',1).select().single());await audit(req,'update','workspace',1,'Workspace settings changed',before,row);res.json(row);
+  if('role_perms' in req.body){p.role_perms=cleanRoles(req.body.role_perms);}
+  const row=check(await from('sf_workspace').update(p).eq('id',1).select().single());forgetMembers();await audit(req,'update','workspace',1,'Workspace settings changed',before,row);res.json(row);
  }));
  r.post('/teams',admin,wrap(async(req,res)=>{const row=check(await from('sf_teams').insert({name:str(req.body.name,80,'Team name',true),manager_id:opt(req.body.manager_id)}).select().single());await audit(req,'create','team',row.id,row.name);res.json(row);}));
  r.patch('/teams/:id',admin,wrap(async(req,res)=>{const p={};if('name' in req.body)p.name=str(req.body.name,80,'Team name',true);if('manager_id' in req.body)p.manager_id=opt(req.body.manager_id);const row=check(await from('sf_teams').update(p).eq('id',uuid(req.params.id)).select().single());await audit(req,'update','team',row.id,row.name,null,p);res.json(row);}));
@@ -77,12 +75,12 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
   if(p.away_from&&p.away_until&&p.away_until<=p.away_from)throw fail(400,'Leave must end after it starts');if(p.availability==='available')p.away_from=p.away_until=null;
   check(await from('sf_members').update(p).eq('id',req.uid));forgetMembers();await audit(req,'availability','member',req.uid,p.availability,null,p);res.json({ok:true});
  }));
- r.get('/search',wrap(async(req,res)=>{const q=str(req.query.q,80,'Search');res.json(q.length<2?[]:await rpc('sf_search',{p_uid:req.uid,p_q:q}));}));
+ r.get('/search',wrap(async(req,res)=>{const q=str(req.query.q,80,'Search');const page={lead:LEAD_PAGES,deal:['use_pipelines'],company:['use_contacts'],meeting:['use_meetings'],task:['use_tasks']};res.json(q.length<2?[]:(await rpc('sf_search',{p_uid:req.uid,p_q:q})).filter(x=>!page[x.type]||allowed(req.perms,page[x.type])));}));
  r.get('/audit',can('view_audit'),wrap(async(req,res)=>{let q=from('sf_audit').select('*',{count:'exact'}).order('id',{ascending:false});if(req.query.actor)q=q.eq('actor_id',uuid(req.query.actor));if(req.query.entity)q=q.eq('entity',String(req.query.entity).slice(0,40));if(req.query.q)q=q.ilike('summary','%'+String(req.query.q).slice(0,80).replace(/[%_\\]/g,'\\$&')+'%');if(req.query.from)q=q.gte('created_at',when(req.query.from,'From'));const o=Math.max(0,Number(req.query.offset)||0);const x=await q.range(o,o+49);if(x.error)check(x);res.json({rows:x.data,total:x.count});}));
 
  // ── Leads, deals, saved views ──
- r.post('/query',wrap(async(req,res)=>res.json(await query(req,req.body.entity,{...req.body.q,ids:undefined}))));
- r.post('/export',can('export'),wrap(async(req,res)=>{const out=[];for(let offset=0;offset<10000;offset+=1000){const x=await query(req,req.body.entity,{...req.body.q,ids:undefined,limit:1000,offset});out.push(...x.rows);if(out.length>=x.total)break;}await audit(req,'export',req.body.entity,null,out.length+' records exported');res.json({rows:out});}));
+ r.post('/query',wrap(async(req,res)=>{seesRecords(req,req.body.entity);res.json(await query(req,req.body.entity,{...req.body.q,ids:undefined}));}));
+ r.post('/export',can('export'),wrap(async(req,res)=>{seesRecords(req,req.body.entity);const out=[];for(let offset=0;offset<10000;offset+=1000){const x=await query(req,req.body.entity,{...req.body.q,ids:undefined,limit:1000,offset});out.push(...x.rows);if(out.length>=x.total)break;}await audit(req,'export',req.body.entity,null,out.length+' records exported');res.json({rows:out});}));
  r.get('/leads/:id',wrap(async(req,res)=>{
   const id=uuid(req.params.id,'Lead'),allowed=seesLead(req,id),by=t=>from(t).select('*').eq('lead_id',id);
   // Loads start together with the access check; nothing is returned unless the check passes.
@@ -90,10 +88,11 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
   loads.catch(()=>{});await allowed;
   const [lead,activities,notes,followups,deals,meetings,tasks,collaborators,links]=await loads;
   const pls=[...new Set(deals.map(d=>d.pipeline_id))],seen=await Promise.all(pls.map(p=>rpc('sf_sees_pipeline',{p_uid:req.uid,p_pipeline:p}))),visible=deals.filter(d=>seen[pls.indexOf(d.pipeline_id)]);
-  const resources=links.length?check(await from('sf_resources').select('id,title,kind,url,category').in('id',links.map(x=>x.resource_id)).is('archived_at',null)):[];
-  res.json({lead,activities,notes,followups,deals:visible,meetings,tasks,collaborators,resources});
+  const resources=await linked(req,links);
+  const shown=(p,list)=>req.perms.includes(p)?list:[];
+  res.json({lead,activities,notes,followups,deals:shown('use_pipelines',visible),meetings:shown('use_meetings',meetings),tasks:shown('use_tasks',tasks),collaborators,resources});
  }));
- r.post('/leads',wrap(async(req,res)=>{
+ r.post('/leads',can('add_leads'),wrap(async(req,res)=>{
   const b=req.body,c=cleanRow({row_no:1,name:b.name,email:b.email,phone:b.phone,company:b.company,deal_value:b.deal_value});if(c.error&&!(c.name&&!c.phone&&!c.email))throw fail(400,c.error);
   if(!b.force&&(c.phone||c.email)){const dup=await rpc('sf_find_duplicate',{p_phone:c.phone,p_email:c.email,p_company:null,p_match_company:false});if(dup){const seen=await rpc('sf_sees_lead',{p_uid:req.uid,p_lead:dup});return res.status(409).json({error:seen?'A lead with this phone or email already exists.':'A teammate already has a lead with this phone or email.',duplicate:seen?dup:null});}}
   if(b.pipeline_id)await seesPipeline(req,b.pipeline_id);if(b.list_id)await listAccess(req,b.list_id);
@@ -143,7 +142,7 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
  // Pipeline layouts: everyone has their own; people who manage pipelines also set the team default.
  r.put('/layout/:pipeline',wrap(async(req,res)=>{
   const id=await seesPipeline(req,req.params.pipeline),team=req.body.scope==='team',config=cleanLayout(req.body.config);
-  if(team&&!permsFor(req.member.role,(await workspace()).role_perms).includes('manage_pipelines'))throw fail(403,'Only people who manage pipelines can set the team layout.');
+  if(team&&!req.perms.includes('manage_pipelines'))throw fail(403,'Only people who manage pipelines can set the team layout.');
   check(await from('sf_views').upsert({id:layoutId(id,team?null:req.uid),owner_id:req.uid,entity:'deals',pipeline_id:id,name:team?TEAM:MINE,shared:team,config,updated_at:today()}));
   if(team){if(req.body.replace===true)check(await from('sf_views').delete().eq('pipeline_id',id).eq('name',MINE));await audit(req,'update','pipeline',id,'Team layout saved'+(req.body.replace===true?' and applied to everyone':''));}
   res.json({config});
@@ -164,6 +163,7 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
  const assign=async(req,items,note,key)=>rpc('sf_apply_assignments',{p_actor:req.uid,p_items:items,p_key:key||null,p_note:note||''});
  r.post('/assign',can('bulk_actions'),wrap(async(req,res)=>{const items=req.body.items;if(!Array.isArray(items)||!items.length||items.length>10000)throw fail(400,'Nothing to assign');res.json(await assign(req,items.map(i=>({lead:uuid(i.lead),member:uuid(i.member),owner:opt(i.owner)})),str(req.body.note,500,'Note'),str(req.body.key,80,'Key',true)));}));
  r.post('/bulk',can('bulk_actions'),wrap(async(req,res)=>{
+  seesRecords(req,req.body.entity);
   const b=req.body,args=b.args||{},ids=await selection(req,b.entity,b);
   if(['priority'].includes(b.action))pick(args.value,['hot','warm','cold','high','normal'],'Priority');if(['add_tags','remove_tags'].includes(b.action))args.value=tags(args.value);
   if(['add_list','remove_list'].includes(b.action))await listAccess(req,args.value);if(b.action==='follow_up')args.value=when(args.value,'Follow-up date',true);if(['campaign','pipeline','owner'].includes(b.action))uuid(args.value);
@@ -344,41 +344,70 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
  r.patch('/companies/:id',wrap(async(req,res)=>{const id=uuid(req.params.id);if(!(await query(req,'leads',{filters:{rules:[{field:'company_id',op:'is',value:id}]},limit:1})).total)throw fail(404,'Company not found');const b=req.body,p={updated_at:today()};if('website' in b){p.website=str(b.website,300,'Website');if(p.website&&!/^https?:\/\/[^\s]+$/i.test(p.website))throw fail(400,'Website must start with https://');}if('industry' in b)p.industry=str(b.industry,100,'Industry');if('notes' in b)p.notes=str(b.notes,5000,'Notes');res.json(check(await from('sf_companies').update(p).eq('id',id).select().single()));}));
 
  // ── Resources ──
- r.use('/resources',wrap(async(req,res,next)=>{req.perms??=permsFor(req.member.role,(await workspace()).role_perms);next();}));
- const seesResource=(req,x)=>isAdmin(req)||x.owner_id===req.uid||x.access==='team'||(x.access==='selected'&&x.shared_with.includes(req.uid));
- const editsResource=(req,x)=>x.owner_id===req.uid||(seesResource(req,x)&&req.perms.includes('manage_resources'));
+ const hub=hubCheck(check,fail),uploads=makeUploads({service,bucket:BUCKET,check,fail}),manages=req=>req.perms.includes('manage_resources');
+ // The database decides who sees what. Before the chat and resources migration is run, the earlier rule applies.
+ const visible=async req=>{const x=await service.rpc('sf_visible_resources',{p_uid:req.uid});if(x.error?.code==='PGRST202')return null;const s=new Set(check(x));return s;};
+ const seesResource=(req,x,vis)=>vis?vis.has(x.id):isAdmin(req)||x.owner_id===req.uid||x.access==='team'||(x.access==='selected'&&x.shared_with.includes(req.uid));
+ // People without the permission can change only their own private files, such as a quote attached to a lead.
+ const editsResource=(req,x,vis)=>seesResource(req,x,vis)&&(manages(req)||(x.owner_id===req.uid&&x.access==='private'));
  const seesEntity=async(req,entity,id)=>{if(entity==='lead')await seesLead(req,id);else if(entity==='meeting')await getMeeting(req,id);else if(entity==='task')await getTask(req,id);else if(entity==='deal'){const d=check(await from('sf_deals').select('lead_id').eq('id',uuid(id)).maybeSingle());if(!d)throw fail(404,'Deal not found');await seesLead(req,d.lead_id);}else if(!(await query(req,'leads',{filters:{rules:[{field:'company_id',op:'is',value:uuid(id)}]},limit:1})).total)throw fail(404,'Company not found');};
- const getResource=async(req,id)=>{const x=check(await from('sf_resources').select('*').eq('id',uuid(id,'Resource')).maybeSingle());if(!x)throw fail(404,'Resource not found');if(!seesResource(req,x)){const links=check(await from('sf_resource_links').select('entity,entity_id').eq('resource_id',x.id));let ok=false;for(const l of links)if(await seesEntity(req,l.entity,l.entity_id).then(()=>true,e=>{if(e.status!==404)throw e;return false;})){ok=true;break;}if(!ok)throw fail(404,'Resource not found');}return x;};
+ const getResource=async(req,id)=>{const [y,vis]=await Promise.all([from('sf_resources').select('*').eq('id',uuid(id,'Resource')).maybeSingle(),visible(req)]),x=check(y);if(!x)throw fail(404,'Resource not found');req.vis=vis;if(!seesResource(req,x,vis)){
+  // A private file attached to a record is open to everyone who can see that record. Restricted resources never open this way.
+  const links=vis&&(x.access!=='private'||x.archived_at)?[]:check(await from('sf_resource_links').select('entity,entity_id').eq('resource_id',x.id));let ok=false;for(const l of links)if(await seesEntity(req,l.entity,l.entity_id).then(()=>true,e=>{if(e.status!==404)throw e;return false;})){ok=true;break;}if(!ok)throw fail(404,'Resource not found');}return x;};
  const safeUrl=v=>{const s=str(v,2000,'Link',true);let u;try{u=new URL(s);}catch{throw fail(400,'Link is not valid');}if(!['https:','http:'].includes(u.protocol)||u.username)throw fail(400,'Link must start with https://');return u.href;};
- async function fileVersion(req,f){
-  const path=String(f?.path||''),filename=str(f?.filename,200,'File name',true).replace(/[^\p{L}\p{N}._ ()-]+/gu,'_'),ext=filename.split('.').pop().toLowerCase();if(!path.startsWith(req.uid+'/')||path.includes('..')||!FILES[ext])throw fail(400,'File type is not supported');
-  const signed=check(await service.storage.from(BUCKET).createSignedUrl(path,60));const x=await fetch(signed.signedUrl,{headers:{Range:'bytes=0-1023'},signal:AbortSignal.timeout(20000)});if(!x.ok)throw fail(400,'Upload did not finish. Try again.');const size=Number(x.headers.get('content-range')?.split('/')[1]||x.headers.get('content-length')||f.size||0),head=Buffer.from(await x.arrayBuffer()).subarray(0,1024);
-  if(size>MAX_FILE||!contentMatches(ext,head)){await service.storage.from(BUCKET).remove([path]);throw fail(400,size>MAX_FILE?'File is larger than 25 MB':'File content does not match its type');}
-  return {path,filename,mime:FILES[ext],size};
- }
- r.post('/resources/upload',wrap(async(req,res)=>{const filename=str(req.body.filename,200,'File name',true),ext=filename.split('.').pop().toLowerCase();if(!FILES[ext])throw fail(400,'Use PDF, Word, Excel, PowerPoint, CSV, text or image files.');if(!(Number(req.body.size)>0)||Number(req.body.size)>MAX_FILE)throw fail(400,'File must be 25 MB or smaller');const path=`${req.uid}/${randomUUID()}.${ext}`,x=check(await service.storage.from(BUCKET).createSignedUploadUrl(path));res.json({path,token:x.token,bucket:BUCKET,mime:FILES[ext]});}));
- r.get('/resources',wrap(async(req,res)=>{const [list,folders,fav,versions,links]=await Promise.all([from('sf_resources').select('*').is('archived_at',null).order('updated_at',{ascending:false}).limit(1000).then(check),from('sf_folders').select('*').order('name').then(check),from('sf_resource_favorites').select('resource_id').eq('member_id',req.uid).then(check),from('sf_resource_versions').select('resource_id,version,filename,mime,size,created_at,created_by').order('version',{ascending:false}).limit(1000).then(check),from('sf_resource_links').select('*').limit(1000).then(check)]);res.json({folders,resources:list.filter(x=>seesResource(req,x)).map(x=>({...x,favorite:fav.some(f=>f.resource_id===x.id),can_edit:editsResource(req,x),versions:versions.filter(v=>v.resource_id===x.id),links:links.filter(l=>l.resource_id===x.id).length}))});}));
- const resource=b=>{const p={};if('title' in b)p.title=str(b.title,200,'Title',true);if('description' in b)p.description=str(b.description,2000,'Description');if('category' in b)p.category=str(b.category,60,'Category')||'document';if('tags' in b)p.tags=tags(b.tags);if('folder_id' in b)p.folder_id=opt(b.folder_id);if('access' in b)p.access=pick(b.access,['team','private','selected'],'Access');if('shared_with' in b)p.shared_with=(b.shared_with||[]).map(x=>uuid(x));return p;};
+ const fileVersion=async(req,f)=>{const path=String(f?.path||'');if(!path.startsWith(req.uid+'/'))throw fail(400,'File is not valid');return uploads.verify(path,f.filename);};
+ const logUse=async(req,id,action)=>{if(req.vis){const {error}=await service.rpc('sf_resource_log',{p_uid:req.uid,p_id:id,p_action:action});if(error)console.error('Resource log:',error.code);}};
+ const announce=async(req,id,event)=>{hub(await service.rpc('sf_resource_announce',{p_uid:req.uid,p_id:id,p_event:event}));push.soon();};
+ r.post('/resources/upload',wrap(async(req,res)=>{const ext=uploads.type(str(req.body.filename,200,'File name',true),req.body.size);res.json(await uploads.link(`${req.uid}/${randomUUID()}.${ext}`,ext));}));
+ r.get('/resources',wrap(async(req,res)=>{
+  const vis=await visible(req),old=req.query.state==='archived'&&manages(req);let q=from('sf_resources').select('*');q=old?q.not('archived_at','is',null):q.is('archived_at',null);
+  const [list,folders,fav,versions,links,categories,rules]=await Promise.all([q.order('updated_at',{ascending:false}).limit(1000).then(check),from('sf_folders').select('*').order('name').then(check),from('sf_resource_favorites').select('resource_id').eq('member_id',req.uid).then(check),from('sf_resource_versions').select('resource_id,version,filename,mime,size,created_at,created_by').order('version',{ascending:false}).limit(1000).then(check),from('sf_resource_links').select('*').limit(1000).then(check),vis?from('sf_resource_categories').select('key,name,position,archived_at').order('position').order('name').then(check):null,vis&&manages(req)?from('sf_resource_access').select('*').limit(5000).then(check):[]]);
+  res.json({folders,categories,can_manage:vis?manages(req):true,resources:list.filter(x=>seesResource(req,x,vis)).map(x=>{const edit=editsResource(req,x,vis);return {...x,shared_with:edit?x.shared_with:[],rules:edit?rules.filter(a=>a.resource_id===x.id).map(({kind,value})=>({kind,value})):[],favorite:fav.some(f=>f.resource_id===x.id),can_edit:edit,versions:versions.filter(v=>v.resource_id===x.id),links:links.filter(l=>l.resource_id===x.id).length};})});
+ }));
+ r.get('/resources/report',can('manage_resources'),wrap(async(req,res)=>res.json(hub(await service.rpc('sf_resource_report',{p_days:Math.min(365,Math.max(1,Math.trunc(Number(req.query.days))||30))})))));
+ r.get('/resources/:id',wrap(async(req,res)=>{const x=await getResource(req,req.params.id),versions=check(await from('sf_resource_versions').select('*').eq('resource_id',x.id).order('version',{ascending:false}));await logUse(req,x.id,'view');res.json({...x,shared_with:[],can_edit:editsResource(req,x,req.vis),versions:versions.map(({path,body,...v})=>v)});}));
+ const resource=(req,b)=>{const p={};if('title' in b)p.title=str(b.title,200,'Title',true);if('description' in b)p.description=str(b.description,2000,'Description');if('category' in b)p.category=str(b.category,60,'Category')||'document';if('tags' in b)p.tags=tags(b.tags);if('folder_id' in b)p.folder_id=opt(b.folder_id);
+  if(!manages(req)){if('access' in b&&b.access!=='private')throw fail(403,'Only administrators can publish resources.');return p;}
+  if('access' in b)p.access=pick(b.access,['team','private','selected'],'Access');if('shared_with' in b)p.shared_with=(b.shared_with||[]).map(x=>uuid(x));
+  if('status' in b)p.status=pick(b.status,['draft','published'],'Status');for(const k of ['featured','allow_download'])if(k in b)p[k]=b[k]===true;if('keywords' in b)p.keywords=str(b.keywords,500,'Keywords');return p;};
+ const saveRules=async(id,rules)=>{if(!Array.isArray(rules)||rules.length>200)throw fail(400,'Access rules are not valid');const list=rules.map(x=>({resource_id:id,kind:pick(x?.kind,['role','team','group'],'Access rule'),value:x.kind==='role'?pick(x.value,['manager','sales','member'],'Role'):uuid(x.value,'Access rule')}));hub(await from('sf_resource_access').delete().eq('resource_id',id));if(list.length)hub(await from('sf_resource_access').insert(list));};
  const linkTo=async(req,id,b)=>{if(!b)return;const entity=pick(b.entity,['lead','deal','company','meeting','task'],'Record type');await seesEntity(req,entity,b.id);check(await from('sf_resource_links').upsert({resource_id:id,entity,entity_id:b.id}));if(entity==='lead')await act(req,b.id,'resource','attached');};
  r.post('/resources',wrap(async(req,res)=>{
-  const b=req.body,kind=pick(b.kind,['file','link','article'],'Type'),p={...resource({title:'',...b}),kind,owner_id:req.uid};if(!b.link&&!req.perms.includes('manage_resources')&&p.access!=='private')p.access='private';
-  if(kind==='link')p.url=safeUrl(b.url);if(kind==='article')p.body=str(b.body,100000,'Article',true);const f=kind==='file'?await fileVersion(req,b.file):null;
-  const row=check(await from('sf_resources').insert(p).select().single());check(await from('sf_resource_versions').insert({resource_id:row.id,version:1,body:p.body||'',created_by:req.uid,...(f||{})}));await linkTo(req,row.id,b.link);await audit(req,'create','resource',row.id,row.title);res.json(row);
+  const b=req.body,kind=pick(b.kind,['file','link','article'],'Type'),vis=await visible(req);if(vis&&!b.link&&!manages(req))throw fail(403,'Only administrators can add resources.');
+  // Attachments to a record stay private to the people who can see that record.
+  const p={...resource(req,manages(req)?{title:'',...b}:{title:'',...b,access:'private'}),kind,owner_id:req.uid};if(!manages(req))p.access='private';
+  if(b.link)await seesEntity(req,pick(b.link.entity,['lead','deal','company','meeting','task'],'Record type'),b.link.id);
+  if(kind==='link')p.url=safeUrl(b.url);if(kind==='article')p.body=str(b.body,100000,'Article',true);const f=kind==='file'?await fileVersion(req,b.file):null;if(vis&&(p.status||'published')==='published')p.published_at=today();
+  // Saved as a draft first, so nobody can open it in the moment before its access rules are stored.
+  const live=p.status||'published';if(vis&&b.rules?.length)p.status='draft';let row=check(await from('sf_resources').insert(p).select().single());check(await from('sf_resource_versions').insert({resource_id:row.id,version:1,body:p.body||'',created_by:req.uid,...(f||{}),...(vis&&p.url?{url:p.url}:{})}));
+  if(vis&&b.rules?.length){await saveRules(row.id,b.rules);if(live!=='draft')row=check(await from('sf_resources').update({status:live}).eq('id',row.id).select().single());}
+  await linkTo(req,row.id,b.link);await audit(req,'create','resource',row.id,row.title);if(vis)await announce(req,row.id,b.notify===false?null:'new');res.json(row);
  }));
  r.patch('/resources/:id',wrap(async(req,res)=>{
-  const x=await getResource(req,req.params.id),b=req.body;if(!editsResource(req,x))throw fail(403,'Only the owner can change this resource.');const p={...resource(b),updated_at:today()};if(b.url)p.url=safeUrl(b.url);if(b.archived)p.archived_at=today();
-  if((b.body!==undefined&&x.kind==='article')||(b.file&&x.kind==='file')){p.version=x.version+1;const f=b.file?await fileVersion(req,b.file):{};if(x.kind==='article')p.body=str(b.body,100000,'Article',true);const y=await from('sf_resource_versions').insert({resource_id:x.id,version:p.version,body:p.body||'',created_by:req.uid,...f});if(y.error?.code==='23505')throw fail(409,'Someone else just saved a new version. Reload and try again.');check(y);}
-  const row=check(await from('sf_resources').update(p).eq('id',x.id).select().single());await audit(req,b.archived?'archive':'update','resource',x.id,x.title);res.json(row);
+  const x=await getResource(req,req.params.id),b=req.body,vis=req.vis;if(!editsResource(req,x,vis))throw fail(403,'You cannot change this resource.');const p={...resource(req,b),updated_at:today()};if(b.url&&x.kind==='link')p.url=safeUrl(b.url);if('archived' in b)p.archived_at=b.archived?today():null;
+  const relinked=vis&&p.url&&p.url!==x.url;
+  if((b.body!==undefined&&x.kind==='article')||(b.file&&x.kind==='file')||relinked){p.version=x.version+1;const f=b.file&&x.kind==='file'?await fileVersion(req,b.file):{};if(x.kind==='article')p.body=str(b.body,100000,'Article',true);const y=await from('sf_resource_versions').insert({resource_id:x.id,version:p.version,body:p.body||'',created_by:req.uid,...f,...(relinked?{url:p.url}:{}),...(vis&&b.version_note?{note:str(b.version_note,200,'What changed')}:{})});if(y.error?.code==='23505')throw fail(409,'Someone else just saved a new version. Reload and try again.');check(y);}
+  const first=vis&&p.status==='published'&&!x.published_at;if(first)p.published_at=today();
+  if(vis&&b.rules&&manages(req))await saveRules(x.id,b.rules);
+  const row=check(await from('sf_resources').update(p).eq('id',x.id).select().single());await audit(req,b.archived?'archive':b.archived===false?'restore':first?'publish':'update','resource',x.id,row.title);if(vis)await announce(req,x.id,b.notify===false?null:first?'new':p.version?'updated':null);res.json(row);
  }));
- r.get('/attachments/:entity/:id',wrap(async(req,res)=>{const entity=pick(req.params.entity,['lead','deal','company','meeting','task'],'Record type');await seesEntity(req,entity,req.params.id);const l=check(await from('sf_resource_links').select('resource_id').eq('entity',entity).eq('entity_id',req.params.id));res.json(l.length?check(await from('sf_resources').select('id,title,kind,url,category').in('id',l.map(x=>x.resource_id)).is('archived_at',null)):[]);}));
+ r.get('/attachments/:entity/:id',wrap(async(req,res)=>{const entity=pick(req.params.entity,['lead','deal','company','meeting','task'],'Record type');await seesEntity(req,entity,req.params.id);const l=check(await from('sf_resource_links').select('resource_id').eq('entity',entity).eq('entity_id',req.params.id));res.json(await linked(req,l));}));
  r.post('/resources/:id/link',wrap(async(req,res)=>{const x=await getResource(req,req.params.id);await linkTo(req,x.id,req.body);res.json({ok:true});}));
  r.put('/resources/:id/favorite',wrap(async(req,res)=>{const x=await getResource(req,req.params.id);if(req.body.on)check(await from('sf_resource_favorites').upsert({resource_id:x.id,member_id:req.uid}));else check(await from('sf_resource_favorites').delete().eq('resource_id',x.id).eq('member_id',req.uid));res.json({ok:true});}));
- r.get('/resources/:id/file',wrap(async(req,res)=>{const x=await getResource(req,req.params.id);let q=from('sf_resource_versions').select('*').eq('resource_id',x.id).order('version',{ascending:false}).limit(1);if(req.query.version)q=q.eq('version',Number(req.query.version));const v=check(await q)[0];if(!v)throw fail(404,'Version not found');if(!v.path)return res.json({body:v.body});const s=check(await service.storage.from(BUCKET).createSignedUrl(v.path,300,req.query.download?{download:v.filename}:undefined));res.json({url:s.signedUrl,mime:v.mime,filename:v.filename});}));
+ r.get('/resources/:id/file',wrap(async(req,res)=>{
+  const x=await getResource(req,req.params.id);let q=from('sf_resource_versions').select('*').eq('resource_id',x.id).order('version',{ascending:false}).limit(1);if(req.query.version)q=q.eq('version',Number(req.query.version)||0);const v=check(await q)[0];if(!v)throw fail(404,'Version not found');if(!v.path)return res.json({body:v.body,url:v.url||undefined});
+  const locked=x.allow_download===false&&!editsResource(req,x,req.vis),shown=/^(image|video)\/|^application\/pdf$/.test(v.mime);if(locked&&(req.query.download||!shown))throw fail(403,'Downloads are turned off for this resource.');
+  await logUse(req,x.id,req.query.download||!shown?'download':'view');res.json({url:await uploads.url(v.path,req.query.download?v.filename:undefined),mime:v.mime,filename:v.filename});
+ }));
  r.post('/folders',can('manage_resources'),wrap(async(req,res)=>res.json(check(await from('sf_folders').insert({name:str(req.body.name,80,'Folder name',true),parent_id:opt(req.body.parent_id),created_by:req.uid}).select().single()))));
+ r.patch('/folders/:id',can('manage_resources'),wrap(async(req,res)=>res.json(check(await from('sf_folders').update({name:str(req.body.name,80,'Folder name',true)}).eq('id',uuid(req.params.id)).select().single()))));
  r.delete('/folders/:id',can('manage_resources'),wrap(async(req,res)=>{const id=uuid(req.params.id),n=await from('sf_resources').select('id',{count:'exact',head:true}).eq('folder_id',id).is('archived_at',null),c=await from('sf_folders').select('id',{count:'exact',head:true}).eq('parent_id',id);if(n.count||c.count)throw fail(409,'Empty the folder before removing it.');check(await from('sf_folders').delete().eq('id',id));res.json({ok:true});}));
+ r.post('/resource-categories',can('manage_resources'),wrap(async(req,res)=>{const n=str(req.body.name,60,'Category name',true),key=slugify(n)||'c-'+randomBytes(4).toString('hex'),x=await from('sf_resource_categories').insert({key,name:n}).select().single();if(x.error?.code==='23505')throw fail(409,'This category already exists.');const row=hub(x);await audit(req,'create','resource',key,'Category '+n);res.json(row);}));
+ r.patch('/resource-categories/:key',can('manage_resources'),wrap(async(req,res)=>{const p={};if('name' in req.body)p.name=str(req.body.name,60,'Category name',true);if('archived' in req.body)p.archived_at=req.body.archived?today():null;const row=hub(await from('sf_resource_categories').update(p).eq('key',String(req.params.key).slice(0,60)).select().maybeSingle());if(!row)throw fail(404,'Category not found');await audit(req,'update','resource',row.key,'Category '+row.name);res.json(row);}));
 
  // ── Reports ──
- r.get('/report',wrap(async(req,res)=>{const to=when(req.query.to,'To')||today(),start=when(req.query.from,'From')||new Date(Date.now()-30*864e5).toISOString();res.json(await rpc('sf_report',{p_uid:req.uid,p_from:start,p_to:to,p_f:{pipeline:opt(req.query.pipeline)||'',owner:opt(req.query.owner)||''}}));}));
+ // The Overview page shows a person their own numbers even when Reports is off.
+ r.get('/report',wrap(async(req,res)=>{if(!req.perms.includes('use_reports')&&req.query.owner!==req.uid)throw fail(403,OFF);const to=when(req.query.to,'To')||today(),start=when(req.query.from,'From')||new Date(Date.now()-30*864e5).toISOString();res.json(await rpc('sf_report',{p_uid:req.uid,p_from:start,p_to:to,p_f:{pipeline:opt(req.query.pipeline)||'',owner:opt(req.query.owner)||''}}));}));
  r.use((req,res)=>res.status(404).json({error:'Unknown API route'}));
  return r;
 }

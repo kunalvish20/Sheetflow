@@ -34,7 +34,7 @@ export function useRoute(){const [route,set]=useState(readRoute);useEffect(()=>{
 const inflight=new Map(),cache=new Map(),STORE='sf-pages',FRESH=20000;
 const keyOf=(path,body)=>path+(body?JSON.stringify(body):'');
 const put=(key,data)=>{cache.delete(key);cache.set(key,{data,at:Date.now()});if(cache.size>150)cache.delete(cache.keys().next().value);};
-export const clearCache=()=>{cache.clear();inflight.clear();localStorage.removeItem(STORE);sessionStorage.removeItem('sf-boot');};
+export const clearCache=()=>{cache.clear();inflight.clear();localStorage.removeItem(STORE);sessionStorage.removeItem('sf-boot2');};
 const fetchData=(api,path,body)=>{const key=keyOf(path,body);let p=inflight.get(key);if(!p){p=api(path,body?{method:'POST',body:JSON.stringify(body)}:{}).then(d=>{put(key,d);return d;}).finally(()=>inflight.delete(key));inflight.set(key,p);}return p;};
 export const prefetch=(api,path,body)=>{const c=cache.get(keyOf(path,body));return c&&Date.now()-c.at<FRESH?Promise.resolve():fetchData(api,path,body).catch(()=>{});};
 // Remembers which requests each page makes, so its data can be ready before the page is opened. No results are stored.
@@ -65,6 +65,7 @@ export const Skeleton=({rows=6})=><div className="x-skeleton" role="status" aria
 export const ErrorNote=({error,retry})=>error?<div className="x-error" role="alert"><AlertCircle size={16}/><span>{error}</span>{retry&&<button className="x-link" onClick={retry}>Try again</button>}</div>:null;
 export const Loadable=({q,children,rows})=>q.data?<>{q.error&&<ErrorNote error={q.error} retry={q.reload}/>}{children(q.data)}</>:q.error?<ErrorNote error={q.error} retry={q.reload}/>:<Skeleton rows={rows}/>;
 export const PageHead=({title,text,children})=><header className="x-head"><div><h1>{title}</h1>{text&&<p>{text}</p>}</div><div className="x-actions">{children}</div></header>;
+export const Switch=({checked,onChange,label,disabled})=><input type="checkbox" role="switch" className="x-switch" aria-label={label} checked={checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/>;
 export const Tabs=({value,onChange,items,label})=><div className="x-tabs" role="tablist" aria-label={label}>{items.map(([id,name,count])=><button key={id} role="tab" aria-selected={value===id} onClick={()=>onChange(id)}>{name}{count!==undefined&&<small>{count}</small>}</button>)}</div>;
 
 function useEscape(close){const ref=useRef(close);ref.current=close;useEffect(()=>{const f=e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();ref.current();}};addEventListener('keydown',f);return()=>removeEventListener('keydown',f);},[]);}

@@ -13,6 +13,17 @@ self.addEventListener('notificationclick',event=>{
  event.waitUntil((async()=>{
   if(event.action==='join'&&data.join)return self.clients.openWindow(data.join);
   const tabs=await self.clients.matchAll({type:'window',includeUncontrolled:true}),tab=tabs.find(c=>new URL(c.url).origin===self.location.origin&&!new URL(c.url).pathname.startsWith('/meet/'));
+  if(tab&&data.page)tab.postMessage({type:'sf-open',url:data.page});
   return tab?tab.focus():self.clients.openWindow(data.page||'/');
+ })());
+});
+
+// Push notifications sent by the server. When SheetFlow is open and in front, the page shows its own.
+self.addEventListener('push',event=>{
+ let n={};try{n=event.data?.json()||{};}catch{/* an unreadable message is ignored below */}if(!n.title)return;
+ event.waitUntil((async()=>{
+  const tabs=await self.clients.matchAll({type:'window',includeUncontrolled:true});if(tabs.some(c=>c.focused&&c.visibilityState==='visible'))return;
+  const url=typeof n.url==='string'&&n.url.startsWith('/#/')?n.url:'/';
+  await self.registration.showNotification(n.title,{body:n.body||'',icon:'/icon.svg',badge:'/icon.svg',tag:n.tag,renotify:!!n.tag&&!n.silent,silent:!!n.silent,data:{page:url}});
  })());
 });

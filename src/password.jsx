@@ -9,6 +9,12 @@ export function PasswordInput(props){
  return <span className="password-field"><input {...props} ref={ref} type={shown?'text':'password'} autoCapitalize="none" autoCorrect="off" spellCheck={false}/><button type="button" aria-label={shown?'Hide password':'Show password'} title={shown?'Hide password':'Show password'} aria-pressed={shown} onMouseDown={e=>e.preventDefault()} onClick={flip}>{shown?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>;
 }
 
+export function JoinScreen({supabase,join,current,start,done}){
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const go=async()=>{setBusy(true);setError('');try{if(current)await supabase.auth.signOut({scope:'local'});start();const {error}=await supabase.auth.verifyOtp({token_hash:join.code,type:join.type});if(error)throw error;done(true);}catch(e){setError(/expired|invalid/i.test(e.message)?'This link was already used or has expired. Ask your admin for a new one.':e.message);setBusy(false);}};
+ return <div className="center"><h2>{join.type==='invite'?'Welcome to SheetFlow':'Sign in to SheetFlow'}</h2><p>{current?`This browser is signed in as ${current}. Continuing signs that account out here.`:'Choose your password and your workspace opens.'}</p>{error?<div className="error" role="alert">{error}</div>:<button className="primary" disabled={busy} onClick={go}>{busy?'Opening…':'Choose my password'}</button>}<button className="textbtn" onClick={()=>done(false)}>{error?'Go to sign in':'Not now'}</button></div>;
+}
+
 export function SetPassword({supabase,email,done}){
  const [password,setPassword]=useState(''),[repeat,setRepeat]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const save=async e=>{e.preventDefault();setError('');if(password!==repeat){setError('Passwords do not match.');return;}setBusy(true);try{const {error}=await supabase.auth.updateUser({password});if(error)throw Error(error.message);done();}catch(e){setError(e.message);}finally{setBusy(false);}};

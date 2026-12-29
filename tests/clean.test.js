@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cleanPhone,cleanEmail,cleanDate,cleanNumber,cleanRow} from '../server/clean.js';
 import {planAssignments} from '../server/plan.js';
-import {slugify,permsFor,contentMatches} from '../server/v3.js';
+import {slugify,contentMatches} from '../server/v3.js';
+import {permsFor,OPEN} from '../server/access.js';
 import {isMeetUrl} from '../server/google.js';
 
 test('Indian numbers become +91 and international numbers keep their own code',()=>{
@@ -25,7 +26,7 @@ test('assignment plans: equal, round robin, workload, leave',()=>{
 });
 test('safe slugs, permissions, file checks and meeting links',()=>{
  assert.equal(slugify('Paytm  (One97) Ltd.'),'paytm-one97-ltd');assert.equal(slugify('पेटीएम'),'');
- assert.ok(permsFor('admin',{admin:{export:false}}).includes('export'));assert.ok(!permsFor('sales',{sales:{export:false}}).includes('export'));assert.deepEqual(permsFor('member'),[]);
+ assert.ok(permsFor('admin',{admin:{export:false}}).includes('export'));assert.ok(!permsFor('sales',{sales:{export:false}}).includes('export'));assert.deepEqual(permsFor('member'),OPEN);
  assert.equal(contentMatches('pdf',Buffer.from('%PDF-1.7')),true);assert.equal(contentMatches('pdf',Buffer.from('<html>')),false);
  assert.equal(isMeetUrl('https://meet.google.com/abc-defg-hij'),true);for(const u of ['https://meet.google.com.evil.test/abc','http://meet.google.com/abc-defg-hij','https://evil.test/?https://meet.google.com/abc','javascript:alert(1)'])assert.equal(isMeetUrl(u),false,u);
 });

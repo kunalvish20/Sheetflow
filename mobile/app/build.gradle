@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+def key = System.getenv('SIGNING_KEYSTORE')
+android {
+    namespace 'in.sheetflow.calls'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'in.sheetflow.calls'
+        minSdk 26
+        targetSdk 34
+        versionCode((System.getenv('BUILD_NUMBER') ?: '1').toInteger())
+        versionName '1.0'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        if (key) release { storeFile file(key); storePassword System.getenv('SIGNING_PASSWORD'); keyAlias System.getenv('SIGNING_ALIAS'); keyPassword System.getenv('SIGNING_PASSWORD') }
+    }
+    // The app is installed directly on the team's phones, so Play Store target rules do not apply.
+    lint { disable 'ExpiredTargetSdkVersion', 'OldTargetApi' }
+    buildTypes { release { minifyEnabled false; signingConfig key ? signingConfigs.release : signingConfigs.debug } }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }

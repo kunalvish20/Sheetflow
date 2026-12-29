@@ -57,7 +57,7 @@ export function createV3({env,service,auth,wrap,fail,check,google,sendMail,email
   res.json({me:req.uid,workspace:isAdmin(req)?ws:{brand:ws.brand},perms:permsFor(req.member.role,ws.role_perms,req.member.access||{}),scope:mineIds,members,teams,lists:lists.map(l=>({...l,members:lm.filter(x=>x.list_id===l.id).map(x=>x.member_id)})),campaigns,views:views.filter(v=>!isLayout(v)&&(v.shared||v.owner_id===req.uid)),
    layouts:Object.fromEntries(mine.map(p=>[p.id,{team:views.find(v=>v.pipeline_id===p.id&&v.name===TEAM)?.config||null,mine:views.find(v=>v.pipeline_id===p.id&&v.name===MINE&&v.owner_id===req.uid)?.config||null}])),
    pipelines:mine.map(p=>({...p,members:pm.filter(x=>x.pipeline_id===p.id).map(x=>x.member_id),stages:stages.filter(s=>s.pipeline_id===p.id),fields:fields.filter(f=>f.pipeline_id===p.id)})),
-   google:{configured:google.configured(),missing:isAdmin(req)?google.missing():[],redirect:isAdmin(req)?google.redirectUri():'',connected:g?.status==='connected',status:g?.status||'none',email:g?.email||'',scopes:g?.scopes||[],calendar_id:g?.calendar_id||''},email:emailReady(),hub:'chat_settings' in ws,push_key:push.key()});push.soon();
+   google:{configured:google.configured(),missing:isAdmin(req)?google.missing():[],redirect:isAdmin(req)?google.redirectUri():'',connected:g?.status==='connected',status:g?.status||'none',email:g?.email||'',scopes:g?.scopes||[],calendar_id:g?.calendar_id||''},email:emailReady(),hub:'chat_settings' in ws,fathom:!!env.FATHOM_API_KEY,push_key:push.key()});push.soon();
  }));
  r.patch('/workspace',admin,wrap(async(req,res)=>{
   const before=await workspace(),p={updated_at:today()};

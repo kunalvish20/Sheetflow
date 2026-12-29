@@ -41,7 +41,16 @@ Phir GitHub → Settings → Secrets and variables → Actions me teen secrets: 
 2. Phone ki apni Phone app me automatic call recording on karein.
 3. SheetFlow Calls app → **Choose folder** → jis folder me phone recording rakhta hai.
 
-Phone recording file folder me na rakhe to app use nahi bhej sakti. Tab CRM me call kholkar **Upload recording** karein.
+Phone recording file folder me na rakhe to app use nahi bhej sakti. Tab neeche wala tareeka use karein.
+
+## 6b. Phone khud record na kare to
+1. Call speaker par rakhkar kisi doosre phone ya recorder se record karein, ya phone ke recorder ki file lein.
+2. CRM → Calls → **Upload recording** (lead ke page par bhi hai).
+3. File aur customer chunein. Samay aur minute file se apne aap bhar jaate hain, galat ho to badal dein.
+4. Admin ko turant notification jaati hai aur wo recording sun sakta hai. List me us par **Uploaded by hand** likha rehta hai.
+
+## Ek recording ko CRM ke bina test karna
+`.env.call-test` me dono keys daalein, audio `call-tests` folder me rakhein, phir `npm run test:call`. Transcript aur summary usi folder me banti hai. Yeh dono GitHub par nahi jaate.
 
 ## Kya save hota hai
 - Sirf un numbers ki calls jo CRM me lead hain. Baaki numbers check hote hain, save nahi hote.

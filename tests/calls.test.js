@@ -85,3 +85,26 @@ test('delete and automatic expiry remove the audio',async()=>{
  const r=await realFetch(base+'/api/cron',{headers:{Authorization:'Bearer cron-test'}});assert.equal(r.status,200);assert.equal(supa.files.size,0);assert.equal((await ok('a','GET','v3/calls/'+callId)).recording_status,'deleted');
  await ok('admin','DELETE',`v3/calls/${callId}/recording`);assert.equal((await ok('a','GET','v3/calls/'+callId)).summary,null);
 });
+
+test('an employee uploads a recording by hand and the admin is told once',async()=>{
+ const said=async w=>(await db.query("select detail,link,actor_id from public.sf_notifications where recipient_id=$1 and kind='recording_upload' order by created_at",[U[w].id])).rows,MP3=Buffer.concat([Buffer.from('fffb14c4','hex'),Buffer.alloc(3000,1)]),name='WhatsApp Audio 2026-12-29 at 4.37.15 PM.mpeg';
+ assert.equal((await said('admin')).length,0,'uploads from the phone app are not announced');
+ const l=(await ok('a','POST','v3/leads',{name:'Kiran Textiles',phone:'9845000001'})).id,call=async(who,min)=>(await ok(who,'POST','v3/calls',{lead_id:l,direction:'out',started_at:ago(min),duration:142})).id;
+ const up=async(who,id,data=MP3)=>{const u=await ok(who,'POST',`v3/calls/${id}/upload`,{filename:name,size:data.length});assert.equal(u.mime,'audio/mpeg');assert.match(u.path,/\/hand-[^/]+\.mpeg$/);await realFetch(u.url,{method:'PUT',headers:{'Content-Type':u.mime},body:data});return u.path;};
+ const id=await call('a',30);await want(404,'b','POST',`v3/calls/${id}/upload`,{filename:name,size:10});await want(400,'a','POST',`v3/calls/${id}/uploaded`,{path:await up('a',id,Buffer.from('<html>no</html>'))});assert.equal((await said('admin')).length,0,'a refused file is not announced');
+ const path=await up('a',id);await Promise.all([ok('a','POST',`v3/calls/${id}/uploaded`,{path}),ok('a','POST',`v3/calls/${id}/uploaded`,{path})]);await ok('a','POST',`v3/calls/${id}/uploaded`,{path});
+ const n=await said('admin');assert.equal(n.length,1);assert.deepEqual([n[0].detail,n[0].link,n[0].actor_id],['User a uploaded a call recording: Kiran Textiles, 2 min','#/calls?tab=all&call='+id,U.a.id]);assert.equal((await said('a')).length+(await said('b')).length,0);
+ const d=await ok('admin','GET','v3/calls/'+id);assert.ok(d.url&&d.by_hand);assert.equal((await ok('admin','GET','v3/calls')).rows.find(c=>c.id===id).by_hand,true);await want(404,'b','GET','v3/calls/'+id);await want(409,'a','POST',`v3/calls/${id}/upload`,{filename:name,size:10});
+ // The website sends a form, the phone app the bare file. Both must arrive as the same audio.
+ const web1=await call('a',60),u=await ok('a','POST',`v3/calls/${web1}/upload`,{filename:name,size:MP3.length}),form=new FormData();form.append('cacheControl','3600');form.append('',new Blob([MP3],{type:u.mime}));await realFetch(u.url,{method:'PUT',body:form});await ok('a','POST',`v3/calls/${web1}/uploaded`,{path:u.path});assert.equal(supa.files.get('sheetflow-calls/'+u.path).data.length,MP3.length);assert.equal((await said('admin')).length,2);
+ const own=await call('admin',90);await ok('admin','POST',`v3/calls/${own}/uploaded`,{path:await up('admin',own)});assert.equal((await said('admin')).length,2,'nobody is told about their own upload');
+ mock.running=0;for(let i=0;i<6;i++){await due();await ok('a','POST','v3/calls/process');}assert.equal((await ok('admin','GET','v3/calls/'+id)).summary.headline,'Price discussion','the summary is made for it too');
+ const s=(await ok('admin','GET','v3/calls/setup')).settings;await ok('admin','PUT','v3/calls/settings',{...s,recording:false});await want(403,'a','POST',`v3/calls/${await call('a',200)}/upload`,{filename:name,size:10});await ok('admin','PUT','v3/calls/settings',{...s,consent:true});
+});
+
+test('one recording can be tried without the CRM, and a failed summary keeps the transcript',async()=>{
+ const {testCall,report}=await import('../scripts/test-call.mjs'),{makeCallAI}=await import('../server/call-ai.js'),ai=makeCallAI({env:process.env});mock.speech=200;mock.stop='end_turn';mock.running=1;
+ const r=await testCall({ai,audio:AMR,ext:'amr',wait:1});assert.equal(r.transcript.lines.length,2);const text=report('a.amr',r.transcript,r.summary);assert.match(text,/^# Price discussion/);assert.match(text,/\[1:05\] Speaker 2: Price zyada hai/);assert.match(text,/Agla step:\*\* Call tomorrow/);
+ mock.stop='refusal';mock.running=0;const f=await testCall({ai,audio:AMR,ext:'amr',wait:1});assert.equal(f.summary,null);assert.match(f.error,/declined/);assert.match(report('a.amr',f.transcript,null),/Namaste/);mock.stop='end_turn';
+ mock.speech=403;await assert.rejects(testCall({ai,audio:AMR,ext:'amr'}),/key is not valid/);mock.speech=200;
+});

@@ -2,7 +2,7 @@
 
 For an existing v3 workspace, `supabase/FINAL_RUN_ONCE.sql` holds the last three migrations in one file.
 
-Run order for a new project: `schema.sql`, then `20261201_crm_upgrade.sql`, `20261226_bug_fixes.sql`, `20261228_v3_platform.sql`, `20261229_phone_calls.sql`, `20261230_chat_resources_notifications.sql`, `20261231_employee_access.sql`. For an existing workspace run only the ones you have not run yet. Take a Supabase backup first.
+Run order for a new project: `schema.sql`, then `20261201_crm_upgrade.sql`, `20261226_bug_fixes.sql`, `20261228_v3_platform.sql`, `20261229_phone_calls.sql`, `20261230_chat_resources_notifications.sql`, `20261231_employee_access.sql`, `20270101_fathom_meetings.sql`. For an existing workspace run only the ones you have not run yet. Take a Supabase backup first.
 
 ## How records connect
 - `sf_leads` is the single record for a person. Contacts is a view over leads, grouped by phone or email, so nothing is stored twice.

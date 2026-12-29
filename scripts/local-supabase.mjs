@@ -8,8 +8,8 @@ import {startRealtime,REALTIME_SQL} from './local-realtime.mjs';
 
 const root=new URL('../supabase/',import.meta.url);
 const sql=name=>readFileSync(new URL(name,root),'utf8');
-export const V3='migrations/20261228_v3_platform.sql',CALLS='migrations/20261229_phone_calls.sql',HUB='migrations/20261230_chat_resources_notifications.sql',ACCESS='migrations/20261231_employee_access.sql';
-export async function createDatabase({v3=true,calls=v3,hub=v3,access=hub}={}){
+export const V3='migrations/20261228_v3_platform.sql',CALLS='migrations/20261229_phone_calls.sql',HUB='migrations/20261230_chat_resources_notifications.sql',ACCESS='migrations/20261231_employee_access.sql',FATHOM='migrations/20270101_fathom_meetings.sql';
+export async function createDatabase({v3=true,calls=v3,hub=v3,access=hub,fathom=access}={}){
  const db=new PGlite();
  await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema auth;
  create table auth.users(id uuid primary key default gen_random_uuid(),email text,password text,raw_user_meta_data jsonb default '{}');
@@ -23,6 +23,7 @@ export async function createDatabase({v3=true,calls=v3,hub=v3,access=hub}={}){
  if(calls)await db.exec(sql(CALLS));
  if(hub)await db.exec(sql(HUB));
  if(access)await db.exec(sql(ACCESS));
+ if(fathom)await db.exec(sql(FATHOM));
  return db;
 }
 export async function addUser(db,{email,name,role='sales',status='active',password='local-test-password'}){
@@ -39,6 +40,7 @@ function condition(col,raw){
  const map={eq:'=',neq:'<>',gt:'>',gte:'>=',lt:'<',lte:'<=',ilike:'ilike',like:'like'};
  if(op==='is')return `${not}(${c} is ${v==='null'?'null':v==='true'?'true':'false'})`;
  if(op==='in'){const items=[...v.slice(1,-1).matchAll(/"((?:[^"\\]|\\.)*)"|([^,]+)/g)].map(m=>lit(m[1]??m[2]));return `${not}(${items.length?`${c} in (${items})`:'false'})`;}
+ if(op==='ov')return `${not}(${c} && ${lit(v)})`;
  if(op==='cs')return `${not}(${c} @> ${lit(v)})`;
  if(!map[op])throw Error('Unsupported operator '+op);
  return `${not}(${c} ${map[op]} ${lit(op.includes('like')?v.replaceAll('*','%'):v)})`;
@@ -69,7 +71,8 @@ export function startSupabase(db,port=0,{serviceKey='local-service-key'}={}){
    if(path==='/auth/v1/logout')return send(204);
    if(path.startsWith('/storage/v1/')){
     const p=decodeURIComponent(path.slice(12));
-    if(p.startsWith('object/upload/sign/')){const key=p.slice(19);if(req.method==='POST')return send(200,{url:`/object/upload/sign/${key}?token=local`});files.set(key,{data:buffer,type:req.headers['content-type']});return send(200,{Key:key});}
+    if(p.startsWith('object/upload/sign/')){const key=p.slice(19);if(req.method==='POST')return send(200,{url:`/object/upload/sign/${key}?token=local`});// Browsers send a form with the file inside; the real service keeps only the file.
+     let data=buffer,type=req.headers['content-type'];if(type?.startsWith('multipart/')){const part=[...(await new Response(buffer,{headers:{'Content-Type':type}}).formData()).values()].find(v=>typeof v!=='string');data=Buffer.from(await part.arrayBuffer());type=part.type;}files.set(key,{data,type});return send(200,{Key:key});}
     if(p.startsWith('object/sign/')){const key=p.slice(12);if(req.method==='POST')return files.has(key)?send(200,{signedURL:`/object/sign/${key}?token=local`}):send(400,{message:'Object not found',error:'not_found'});const f=files.get(key);return f?send(200,f.data,{'Content-Type':f.type?.startsWith('multipart')?'application/octet-stream':f.type||'application/octet-stream'}):send(404,{});}
     if(p.startsWith('object/')&&req.method==='DELETE'){for(const k of json().prefixes||[])files.delete(p.slice(7)+'/'+k);return send(200,[]);}
     if(p.startsWith('object/')&&req.method==='GET'){const f=files.get(p.replace(/^object\/(authenticated\/)?/,''));return f?send(200,f.data,{'Content-Type':f.type||'application/octet-stream'}):send(400,{message:'not found'});}

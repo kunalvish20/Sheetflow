@@ -5,3 +5,6 @@ dist/
 !.env.example
 *.log
 .DS_Store
+
+# Real call recordings and transcripts stay on this computer
+call-tests/

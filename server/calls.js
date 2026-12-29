@@ -5,7 +5,7 @@ import {makeCallAI,transcriptText} from './call-ai.js';
 import {OFF} from './access.js';
 
 const BUCKET='sheetflow-calls',MAX=50*1024*1024,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const AUDIO={mp3:'audio/mpeg',m4a:'audio/mp4',mp4:'audio/mp4',aac:'audio/aac',amr:'audio/amr',ogg:'audio/ogg',opus:'audio/ogg',wav:'audio/wav','3gp':'audio/3gpp','3gpp':'audio/3gpp',flac:'audio/flac',webm:'audio/webm'};
+const AUDIO={mp3:'audio/mpeg',mpeg:'audio/mpeg',mpga:'audio/mpeg',m4a:'audio/mp4',mp4:'audio/mp4',aac:'audio/aac',amr:'audio/amr',ogg:'audio/ogg',opus:'audio/ogg',wav:'audio/wav','3gp':'audio/3gpp','3gpp':'audio/3gpp',flac:'audio/flac',webm:'audio/webm'};
 const LETTERS='ABCDEFGHJKMNPQRSTUVWXYZ23456789',hash=v=>createHash('sha256').update(String(v)).digest('hex');
 export const DEFAULTS={recording:false,ai:false,retention_days:90,daily_limit:100,min_seconds:20,language:'hinglish'};
 export const settingsOf=s=>({...DEFAULTS,...(s||{})});
@@ -13,7 +13,7 @@ export const settingsOf=s=>({...DEFAULTS,...(s||{})});
 export function isAudio(b){const s=b.subarray(0,12).toString('latin1');return s.startsWith('ID3')||(b[0]===0xff&&(b[1]&0xe0)===0xe0)||s.slice(4,8)==='ftyp'||s.startsWith('#!AMR')||s.startsWith('OggS')||(s.startsWith('RIFF')&&s.slice(8)==='WAVE')||s.startsWith('fLaC')||b.subarray(0,4).toString('hex')==='1a45dfa3';}
 const RESULT={answered:1,no_answer:1,missed:1,declined:1};
 
-export function createCalls({env,service,auth,wrap,fail,check:base}){
+export function createCalls({env,service,auth,wrap,fail,check:base,push={soon(){}}}){
  const ai=makeCallAI({env}),from=t=>service.from(t);
  const check=r=>{try{return base(r);}catch(e){if(e.code==='MIGRATION')throw Object.assign(Error('Calls need one database step: run supabase/migrations/20261229_phone_calls.sql in the Supabase SQL Editor.'),{status:503,code:'CALLS_MIGRATION'});throw e;}};
  const rpc=async(n,a)=>check(await service.rpc(n,a)),uuid=v=>{if(!UUID.test(String(v||'')))throw fail(400,'Record is not valid');return v;},text=(v,n)=>String(v??'').trim().slice(0,n);
@@ -23,10 +23,10 @@ export function createCalls({env,service,auth,wrap,fail,check:base}){
 
  // ── Recordings ──
  const extOf=n=>String(n||'').split('.').pop().toLowerCase();
- async function uploadLink(call,body){
+ async function uploadLink(call,body,hand=false){
   const s=await settings();if(!s.recording)throw fail(403,'Call recording is turned off by your admin.');const ext=extOf(body.filename);if(!AUDIO[ext])throw fail(400,'Use an audio file such as MP3, M4A, AMR, OGG or WAV.');
   if(!(Number(body.size)>0)||Number(body.size)>MAX)throw fail(400,'The recording must be 50 MB or smaller');if(call.recording_status==='uploaded')throw fail(409,'This call already has a recording');
-  const path=`${call.member_id}/${call.id}/${randomUUID()}.${ext}`,x=check(await service.storage.from(BUCKET).createSignedUploadUrl(path));return {path,url:x.signedUrl,token:x.token,bucket:BUCKET,mime:AUDIO[ext]};
+  const path=`${call.member_id}/${call.id}/${hand?'hand-':''}${randomUUID()}.${ext}`,x=check(await service.storage.from(BUCKET).createSignedUploadUrl(path));return {path,url:x.signedUrl,token:x.token,bucket:BUCKET,mime:AUDIO[ext]};
  }
  async function finishUpload(call,body){
   const path=String(body.path||'');if(!path.startsWith(`${call.member_id}/${call.id}/`)||path.includes('..'))throw fail(400,'Recording is not valid');if(call.recording_status==='uploaded')return call;
@@ -105,7 +105,13 @@ export function createCalls({env,service,auth,wrap,fail,check:base}){
  phone.delete('/',wrap(async(req,res)=>{check(await from('sf_phones').update({revoked_at:new Date().toISOString()}).eq('id',req.phone.id));res.json({ok:true});}));
  phone.use((req,res)=>res.status(404).json({error:'Unknown API route'}));
 
- // ── Website ──
+ // ── Website ── A recording that a person uploads is marked in its file name; the phone app's own uploads are not.
+ const byHand=p=>/\/hand-[^/]+$/.test(p||'');
+ async function tellAdmins(req,call){
+  const [admins,v]=await Promise.all([from('sf_members').select('id').eq('role','admin').eq('status','active').then(check),from('sf_v_phone_calls').select('lead_id,lead_name,phone,duration').eq('id',call.id).single().then(check)]),who=req.member.name||req.member.email,min=Math.max(1,Math.round(v.duration/60));
+  await audit(req.uid,'upload recording',`${v.lead_name||v.phone}: recording uploaded by hand`,{call:call.id});
+  await Promise.all(admins.map(a=>rpc('sf_notify',{p_to:a.id,p_actor:req.uid,p_kind:'recording_upload',p_detail:`${who} uploaded a call recording: ${v.lead_name||v.phone}, ${min} min`,p_link:'#/calls?tab=all&call='+call.id,p_lead:v.lead_id,p_dedupe:'recording:'+call.path})));push.soon();
+ }
  const web=express.Router();web.use(auth,(req,res,next)=>req.perms.includes('use_calls')?next():next(fail(403,OFF)));
  const admin=(req,res,next)=>req.member.role==='admin'?next():next(fail(403,'Admin access required.'));
  const visible=async(req,id,cols='*')=>{const c=check(await from('sf_phone_calls').select(cols).eq('id',uuid(id)).maybeSingle());if(!c||!(await scope(req)).includes(c.member_id))throw fail(404,'Call not found');return c;};
@@ -117,22 +123,23 @@ export function createCalls({env,service,auth,wrap,fail,check:base}){
  web.get('/',wrap(async(req,res)=>{
   const ids=await scope(req),q0=from('sf_v_phone_calls').select('*',{count:'exact'});let q=q0.in('member_id',req.query.member?[uuid(req.query.member)].filter(i=>ids.includes(i)):ids);
   if(req.query.lead)q=q.eq('lead_id',uuid(req.query.lead));if(req.query.callback==='1')q=q.eq('needs_callback',true);if(RESULT[req.query.result])q=q.eq('result',req.query.result);if(req.query.recorded==='1')q=q.eq('recording_status','uploaded');
-  const o=Math.max(0,Number(req.query.offset)||0),r=await q.order('started_at',{ascending:false}).range(o,o+49);if(r.error)check(r);res.json({rows:await mask(req.uid,r.data),total:r.count});
+  const o=Math.max(0,Number(req.query.offset)||0),r=await q.order('started_at',{ascending:false}).range(o,o+49);if(r.error)check(r);
+  const saved=r.data.filter(c=>c.recording_status==='uploaded').map(c=>c.id),[rows,paths]=await Promise.all([mask(req.uid,r.data),saved.length?from('sf_phone_calls').select('id,path').in('id',saved).then(check):[]]);res.json({rows:rows.map(c=>({...c,by_hand:paths.some(p=>p.id===c.id&&byHand(p.path))})),total:r.count});
  }));
  web.post('/',wrap(async(req,res)=>{const b=req.body,lead=uuid(b.lead_id);if(!await rpc('sf_sees_lead',{p_uid:req.uid,p_lead:lead}))throw fail(404,'Lead not available');const l=check(await from('sf_leads').select('phone').eq('id',lead).single());if(!l.phone)throw fail(400,'Add a phone number to this lead first');const at=new Date(b.started_at);if(isNaN(at)||at>new Date())throw fail(400,'Choose when the call happened');const s=await settings();
   const c=await from('sf_phone_calls').insert({member_id:req.uid,lead_id:lead,phone:l.phone,direction:b.direction==='in'?'in':'out',result:'answered',started_at:at.toISOString(),duration:Math.max(1,Math.min(86400,Math.round(Number(b.duration)||0))),recording_status:s.recording?'waiting':'none'}).select().single();if(c.error?.code==='23505')throw fail(409,'This call is already saved');const row=check(c);check(await from('sf_activities').insert({owner_id:req.uid,lead_id:lead,kind:'call',status:'Answered',detail:'Call added by hand',metadata:{duration_seconds:row.duration,phone_call:row.id},created_at:row.started_at}));res.json({id:row.id});}));
  web.post('/process',process);
  web.post('/ask',wrap(async(req,res)=>{
   const question=text(req.body.question,500);if(!question)throw fail(400,'Type a question');if(!ai.claudeReady())throw fail(503,'Claude is not set up. Add ANTHROPIC_API_KEY on the server.');const used=await from('sf_audit').select('id',{count:'exact',head:true}).eq('action','ask claude').gte('created_at',new Date(Date.now()-864e5).toISOString());if((used.count||0)>=100)throw fail(429,'Today\'s limit of 100 questions is reached.');
-  const start=new Date(Date.now()-30*864e5).toISOString(),now=new Date().toISOString(),ids=await scope(req),[s,calls,sales,recent]=await Promise.all([settings(),rpc('sf_call_report',{p_uid:req.uid,p_from:start,p_to:now}),rpc('sf_report',{p_uid:req.uid,p_from:start,p_to:now}),from('sf_v_phone_calls').select('member_name,started_at,duration,stage,summary').in('member_id',ids).eq('ai_status','done').order('started_at',{ascending:false}).limit(60).then(check)]);
+  const start=new Date(Date.now()-30*864e5).toISOString(),now=new Date().toISOString(),ids=await scope(req),[s,calls,sales,recent,meets]=await Promise.all([settings(),rpc('sf_call_report',{p_uid:req.uid,p_from:start,p_to:now}),rpc('sf_report',{p_uid:req.uid,p_from:start,p_to:now}),from('sf_v_phone_calls').select('member_name,started_at,duration,stage,summary').in('member_id',ids).eq('ai_status','done').order('started_at',{ascending:false}).limit(60).then(check),env.FATHOM_API_KEY&&req.perms.includes('use_meetings')?(req.member.role==='admin'?q=>q:q=>q.overlaps('people',ids))(from('sf_fathom_meetings').select('started_at,insights').eq('ai_status','done').is('hidden_at',null).gte('started_at',start)).order('started_at',{ascending:false}).limit(40).then(x=>x.data||[]):[]]);
   // Names of customers and phone numbers are left out on purpose.
-  const data={period:'last 30 days',today:now.slice(0,10),calls:{totals:calls.totals,people:calls.people.map(({id,phone_seen,...p})=>p),days:calls.days},sales:{totals:sales.totals,stages:sales.stages.map(x=>({pipeline:x.pname,stage:x.name,count:x.count,value:x.value,age_days:x.age_days})),people:sales.people.map(({id,...p})=>p)},call_summaries:recent.map(c=>({by:c.member_name,on:c.started_at.slice(0,10),minutes:Math.round(c.duration/60),stage:c.stage,headline:c.summary?.headline,needs:c.summary?.needs,objections:c.summary?.objections,interest:c.summary?.interest,next_step:c.summary?.next_step}))};
+  const data={period:'last 30 days',today:now.slice(0,10),calls:{totals:calls.totals,people:calls.people.map(({id,phone_seen,...p})=>p),days:calls.days},sales:{totals:sales.totals,stages:sales.stages.map(x=>({pipeline:x.pname,stage:x.name,count:x.count,value:x.value,age_days:x.age_days})),people:sales.people.map(({id,...p})=>p)},call_summaries:recent.map(c=>({by:c.member_name,on:c.started_at.slice(0,10),minutes:Math.round(c.duration/60),stage:c.stage,headline:c.summary?.headline,needs:c.summary?.needs,objections:c.summary?.objections,interest:c.summary?.interest,next_step:c.summary?.next_step})),meeting_notes:meets.map(m=>({on:m.started_at.slice(0,10),headline:m.insights?.headline,needs:m.insights?.needs,budget:m.insights?.budget,objections:m.insights?.objections,interest:m.insights?.interest,next_step:m.insights?.next_step}))};
   await audit(req.uid,'ask claude',question.slice(0,200));try{res.json({answer:await ai.analyse(question,data,s.language)});}catch(e){console.error('Ask Claude:',e.name,e.status||'');throw fail(e.status===401?503:502,e.status===401?'The Claude API key is not valid.':e.retry===false?e.message:'Claude could not answer right now. Try again in a minute.');}
  }));
- web.get('/:id',wrap(async(req,res)=>{const c=await visible(req,req.params.id),[v]=await mask(req.uid,[check(await from('sf_v_phone_calls').select('*').eq('id',c.id).single())]);let url=null;if(c.recording_status==='uploaded'){url=check(await service.storage.from(BUCKET).createSignedUrl(c.path,600)).signedUrl;await audit(req.uid,'open recording',v.lead_name||'Call',{call:c.id});}res.json({...v,transcript:c.transcript,url});}));
+ web.get('/:id',wrap(async(req,res)=>{const c=await visible(req,req.params.id),[v]=await mask(req.uid,[check(await from('sf_v_phone_calls').select('*').eq('id',c.id).single())]);let url=null;if(c.recording_status==='uploaded'){url=check(await service.storage.from(BUCKET).createSignedUrl(c.path,600)).signedUrl;await audit(req.uid,'open recording',v.lead_name||'Call',{call:c.id});}res.json({...v,transcript:c.transcript,url,by_hand:byHand(c.path)});}));
  web.get('/:id/transcript',wrap(async(req,res)=>{const c=await visible(req,req.params.id);res.json({text:c.transcript?transcriptText(c.transcript):''});}));
- web.post('/:id/upload',wrap(async(req,res)=>res.json(await uploadLink(await visible(req,req.params.id),req.body))));
- web.post('/:id/uploaded',wrap(async(req,res)=>{await finishUpload(await visible(req,req.params.id),req.body);res.json({ok:true});}));
+ web.post('/:id/upload',wrap(async(req,res)=>res.json(await uploadLink(await visible(req,req.params.id),req.body,true))));
+ web.post('/:id/uploaded',wrap(async(req,res)=>{const c=await visible(req,req.params.id),saved=await finishUpload(c,req.body);if(c.recording_status!=='uploaded')await tellAdmins(req,saved).catch(e=>console.error('Recording notice:',e.message));res.json({ok:true});}));
  web.post('/:id/retry',wrap(async(req,res)=>{const c=await visible(req,req.params.id);if(c.recording_status!=='uploaded')throw fail(409,'This call has no recording');if(!ai.speechReady())throw fail(503,'Speech to text is not set up. Add SARVAM_API_KEY on the server.');if(!(await settings()).ai)throw fail(409,'Summaries are turned off in Calls → Setup.');if(['queued','transcribing'].includes(c.ai_status))throw fail(409,'This call is already being processed');check(await from('sf_phone_calls').update({ai_status:c.transcript?.lines?.length?'transcribed':'queued',ai_attempts:0,ai_error:'',ai_next:new Date().toISOString()}).eq('id',c.id));res.json({ok:true});}));
  web.delete('/:id/recording',admin,wrap(async(req,res)=>{const c=await visible(req,req.params.id);if(c.path)check(await service.storage.from(BUCKET).remove([c.path]));check(await from('sf_phone_calls').update({recording_status:'deleted',path:null,transcript:null,summary:null,ai_status:'none',ai_job:null}).eq('id',c.id));await audit(req.uid,'delete recording','Recording, transcript and summary deleted',{call:c.id});res.json({ok:true});}));
  return {phone,web,tick};

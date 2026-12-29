@@ -68,9 +68,9 @@ export const PageHead=({title,text,children})=><header className="x-head"><div><
 export const Switch=({checked,onChange,label,disabled})=><input type="checkbox" role="switch" className="x-switch" aria-label={label} checked={checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/>;
 export const Tabs=({value,onChange,items,label})=><div className="x-tabs" role="tablist" aria-label={label}>{items.map(([id,name,count])=><button key={id} role="tab" aria-selected={value===id} onClick={()=>onChange(id)}>{name}{count!==undefined&&<small>{count}</small>}</button>)}</div>;
 
-function useEscape(close){const ref=useRef(close);ref.current=close;useEffect(()=>{const f=e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();ref.current();}};addEventListener('keydown',f);return()=>removeEventListener('keydown',f);},[]);}
+function useEscape(close,box){const ref=useRef(close);ref.current=close;useEffect(()=>{const f=e=>{/* with two dialogs open, Escape closes the one on top */if(box&&[...document.querySelectorAll('.x-modal')].at(-1)!==box.current)return;if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();ref.current();}};addEventListener('keydown',f);return()=>removeEventListener('keydown',f);},[]);}
 export function Modal({title,text,close,children,footer,wide,onSubmit}){
- const box=useRef(),dirty=useRef(false),[asking,setAsking]=useState(false),leave=()=>onSubmit&&dirty.current?setAsking(true):close();useEscape(()=>asking?setAsking(false):leave());
+ const box=useRef(),dirty=useRef(false),[asking,setAsking]=useState(false),leave=()=>onSubmit&&dirty.current?setAsking(true):close();useEscape(()=>asking?setAsking(false):leave(),box);
  useEffect(()=>{const before=document.activeElement;(box.current.querySelector('[autofocus],input:not([type=hidden]):not(.x-datecheck):not([type=checkbox]):not([type=radio]):not([type=color]),select,textarea')||box.current).focus();return()=>before?.focus?.();},[]);
  const trap=e=>{if(e.key!=='Tab')return;const f=[...box.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')];if(!f.length)return;if(e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f.at(-1).focus();}else if(!e.shiftKey&&document.activeElement===f.at(-1)){e.preventDefault();f[0].focus();}};
  const T=onSubmit?'form':'div';

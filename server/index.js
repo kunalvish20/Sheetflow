@@ -13,6 +13,7 @@ import {cleanPhone} from './clean.js';
 import {createCalls} from './calls.js';
 import {createChat} from './chat.js';
 import {createPush} from './push.js';
+import {createFathom} from './fathom.js';
 import {createEmployees} from './employees.js';
 import {permsFor,OFF} from './access.js';
 const app=express();app.disable('x-powered-by');app.set('trust proxy',1);
@@ -20,6 +21,8 @@ app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','Referrer-P
 // One small in-memory limiter per server process: stops runaway clients, not a distributed attack.
 const hits=new Map();setInterval(()=>hits.clear(),60000).unref();
 app.use(['/api','/meet'],(req,res,next)=>{const k=(req.headers.authorization||'').slice(-24)||req.ip,n=(hits.get(k)||0)+1;hits.set(k,n);if(n>600)return res.status(429).json({error:'Too many requests. Wait a minute and try again.'});next();});
+// Signed over its exact bytes, so it is read before anything turns the body into JSON.
+app.post('/api/fathom/hook',(req,res,next)=>{const [raw,run]=fathom.hook;raw(req,res,e=>e?next(e):run(req,res,next));});
 const smallBody=express.json({limit:'32kb'}),mediumBody=express.json({limit:'256kb'}),largeBody=express.json({limit:'4mb'});
 app.use((req,res,next)=>(/^\/api\/v3\/(import|imports|assign|bulk)(\/|$)/.test(req.path)?largeBody:/^\/api\/(v3|phone)\//.test(req.path)?mediumBody:smallBody)(req,res,next));
 const env=process.env,url=env.VITE_SUPABASE_URL,anon=env.VITE_SUPABASE_ANON_KEY;
@@ -88,7 +91,7 @@ app.post('/api/sync',auth,wrap(async(req,res)=>res.json(await syncList(await sou
 app.post('/api/sources/:id/sync',auth,wrap(async(req,res)=>{const s=await getSource(req,req.params.id);if(!s.enabled)throw fail(409,'Source is paused or awaiting approval.');res.json(await syncSource(s));}));
 // Emails for people who turned on email notifications. A failed send is retried up to five times.
 async function sendOutbox(){if(!emailReady())return 0;const claimed=await service.rpc('sf_claim_outbox',{p_limit:20});if(claimed.error)return 0;let sent=0;for(const m of claimed.data||[]){let patch;try{await sendMail({to:m.to,subject:m.subject,text:m.body+(m.link&&env.APP_URL?`\n\nOpen: ${env.APP_URL.replace(/\/$/,'')}/${m.link}`:''),key:m.id});patch={status:'accepted',last_error:''};sent++;}catch(e){patch={status:m.attempts>=5?'failed':'queued',next_at:new Date(Date.now()+60000*2**m.attempts).toISOString(),last_error:String(e.code||e.message).slice(0,200)};}await service.from('sf_outbox').update(patch).eq('id',m.id);}return sent;}
-let tickBusy=false;async function tick(){if(!ready)throw fail(503,'Configure Supabase server credentials.');if(tickBusy)return {busy:true};tickBusy=true;try{const enabled=check(await service.from('sf_sources').select('*').eq('enabled',true).order('created_at')).filter(s=>s.google_member_id?google.configured():googleReady());const sync=enabled.length?await syncList(enabled):null;const reminders=await service.rpc('sf_emit_due_notifications');if(reminders.error&&reminders.error.code!=='PGRST202')throw Error(reminders.error.message);return {sync,reminders:reminders.data||0,emails:await sendOutbox(),calls:await calls.tick(),push:await push.drain()};}finally{tickBusy=false;}}
+let tickBusy=false;async function tick(){if(!ready)throw fail(503,'Configure Supabase server credentials.');if(tickBusy)return {busy:true};tickBusy=true;try{const enabled=check(await service.from('sf_sources').select('*').eq('enabled',true).order('created_at')).filter(s=>s.google_member_id?google.configured():googleReady());const sync=enabled.length?await syncList(enabled):null;const reminders=await service.rpc('sf_emit_due_notifications');if(reminders.error&&reminders.error.code!=='PGRST202')throw Error(reminders.error.message);return {sync,reminders:reminders.data||0,emails:await sendOutbox(),calls:await calls.tick(),fathom:await fathom.tick(),push:await push.drain()};}finally{tickBusy=false;}}
 export function startBackgroundJobs(){const timer=setInterval(()=>tick().catch(e=>console.error('Background tasks:',e.message)),Math.max(60,Number(env.SYNC_INTERVAL_SECONDS)||60)*1000);timer.unref();return timer;}
 app.get('/api/cron',wrap(async(req,res)=>{if(!env.CRON_SECRET||req.headers.authorization!==`Bearer ${env.CRON_SECRET}`)throw fail(401,'Unauthorized');res.json(await tick());}));
 app.get('/api/team',auth,admin,wrap(async(req,res)=>{const members=check(await service.from('sf_members').select('*').order('created_at'));res.json(members);}));
@@ -115,15 +118,16 @@ app.post('/api/email',auth,may('send_email'),wrap(async(req,res)=>{
  }
  const saved=await service.from('sf_activities').update({status:'accepted',provider_id:providerId||null}).eq('id',log.id);res.json({id:providerId,warning:saved.error?'Email accepted but activity update failed. Check provider before retrying.':null});
 }));
-const calls=createCalls({env,service,auth,wrap,fail,check}),push=createPush({env,service});
+const push=createPush({env,service}),calls=createCalls({env,service,auth,wrap,fail,check,push}),fathom=createFathom({env,service,auth,wrap,fail,check,push});
 app.get('/api/google/callback',googleCallback({google,wrap,env}));
 app.get(['/meet/:slug','/api/meet/:slug'],meetRoute({service,wrap}));
 app.use('/api/v3/employees',createEmployees({env,service,auth,admin,wrap,fail,check,forgetMembers,sendMail,emailReady}));
 app.use('/api/v3/calls',calls.web);
+app.use('/api/v3/fathom',fathom.web);
 app.use('/api/v3/chat',createChat({service,auth,wrap,fail,check,push}));
 app.use('/api/phone',calls.phone);
 app.use('/api/v3',createV3({env,service,auth,wrap,fail,check,google,sendMail,emailReady,sheetId,forgetMembers,push}));
 app.use('/api',(req,res)=>res.status(404).json({error:'Unknown API route'}));
 const dist=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../dist');if(existsSync(dist)){app.use('/assets',express.static(path.join(dist,'assets'),{immutable:true,maxAge:'1y'}));app.use(express.static(dist));app.get('*',(req,res)=>res.sendFile(path.join(dist,'index.html')));}
-app.use((err,req,res,next)=>{console.error('Request failed:',err?.code||err?.name||'Error',req.path);const msg=err?.response?.data?.error?.message||err.message||'Request failed';res.status(err.status||500).json({error:String(msg).slice(0,300),...(['MIGRATION','CALLS_MIGRATION','HUB_MIGRATION','ACCESS_MIGRATION'].includes(err.code)?{code:err.code}:{})});});
+app.use((err,req,res,next)=>{console.error('Request failed:',err?.code||err?.name||'Error',req.path);const msg=err?.response?.data?.error?.message||err.message||'Request failed';res.status(err.status||500).json({error:String(msg).slice(0,300),...(['MIGRATION','CALLS_MIGRATION','HUB_MIGRATION','ACCESS_MIGRATION','FATHOM_MIGRATION'].includes(err.code)?{code:err.code}:{})});});
 export default app;

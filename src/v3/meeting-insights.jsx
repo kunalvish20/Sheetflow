@@ -42,6 +42,11 @@ export function LeadMeetings({lead}){
  const app=useApp(),q=useData(app.boot.fathom?'v3/fathom?lead='+lead.id:null),[open,setOpen]=useState(null);if(!q.data?.rows.length)return null;
  return <section className="drawer-section x-sec"><div className="section-title"><h3>Recorded meetings</h3></div>{q.data.rows.slice(0,10).map(m=><MeetingRow key={m.id} m={m} showLead={false} open={setOpen}/>)}{open&&<MeetingDetail id={open} close={()=>setOpen(null)}/>}</section>;
 }
+// On the Overview page: the newest recordings, each with its video one click away.
+export function RecentMeetings({mine}){
+ const {go,me}=useApp(),q=useData('v3/fathom'),rows=(q.data?.rows||[]).filter(m=>!mine||m.people.includes(me)).slice(0,5);if(q.error&&!q.data)return null;
+ return <section className="x-panel"><header><h2>Recorded meetings</h2><a className="x-link" href="#/meeting-insights">All recordings</a></header>{!q.data?<Skeleton rows={3}/>:!rows.length?<p className="x-muted pad">No recorded meetings yet.</p>:rows.map(m=><div className="x-mini" key={m.id}><div><button className="x-link m-title" onClick={()=>go('meeting-insights',{item:m.id})}>{m.lead?(m.lead.name||m.lead.email||m.lead.phone)+(m.lead.company?' · '+m.lead.company:''):m.title}</button><small>{[dateTime(m.started_at),length(m),step(m)].filter(Boolean).join(' · ')}</small></div>{m.url&&<a className="x-btn" href={m.url} target="_blank" rel="noopener noreferrer" aria-label={'Watch '+m.title+' in Fathom'}><Video size={14}/>Watch</a>}</div>)}</section>;
+}
 const Steps=()=><ol className="m-steps"><li>In Fathom, open User Settings, then API Access, and create a key.</li><li>In Vercel, open Settings, then Environment Variables. Add it as <code>FATHOM_API_KEY</code> and redeploy. Do not send the key in chat.</li><li>Come back here and choose Connect Fathom.</li></ol>;
 export function MeetingInsightsPage(){
  const app=useApp(),{route,go,isAdmin,api}=app,tab=route.params.tab||'all',{item,...rest}=route.params,[offset,setOffset]=useState(0),q=useData('v3/fathom?'+new URLSearchParams({tab,offset})),[run,busy]=useAction(),d=q.data,on=d?.connected;
